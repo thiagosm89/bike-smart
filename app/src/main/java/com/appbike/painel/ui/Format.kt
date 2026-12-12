@@ -1,5 +1,8 @@
 package com.appbike.painel.ui
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val locale: Locale = Locale.forLanguageTag("pt-BR")
@@ -22,3 +25,8 @@ fun formatNumber(value: Double?, digits: Int = 1): String {
 }
 
 fun formatInt(value: Int?): String = value?.toString() ?: "—"
+
+fun formatWhen(epochMs: Long): String {
+    val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneId.systemDefault())
+    return formatter.format(Instant.ofEpochMilli(epochMs))
+}

@@ -19,10 +19,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.appbike.painel.ftms.Workout
 import com.appbike.painel.ui.theme.BikeColors
+
+/** Diferença entre o peso que a bike está usando e o bloco planejado. Positivo = acima. */
+fun planDelta(planned: Int, reported: Int?, target: Int?): Int {
+    val actual = when {
+        reported != null && reported != planned -> reported
+        target != null && target != planned -> target
+        else -> planned
+    }
+    return actual - planned
+}
+
+fun planDeltaLabel(delta: Int): String? = when {
+    delta > 0 -> "+$delta acima"
+    delta < 0 -> "${-delta} abaixo"
+    else -> null
+}
 
 fun stepLoadFraction(
     index: Int,
@@ -39,14 +56,37 @@ fun stepLoadFraction(
 }
 
 @Composable
-fun WorkoutProfileChart(workout: Workout, active: ActiveWorkout?) {
+fun WorkoutProfileChart(
+    workout: Workout,
+    active: ActiveWorkout?,
+    reportedLevel: Int? = null,
+    targetLevel: Int? = null,
+    barHeight: Dp = 112.dp,
+) {
     if (workout.steps.isEmpty()) return
-    val peak = workout.steps.maxOf { it.level }.coerceAtLeast(1)
     val currentIndex = active?.stepIndex ?: -1
     val finished = active?.finished == true
+    val currentStep = workout.steps.getOrNull(currentIndex)
+    val delta = if (currentStep != null && active != null && !finished) {
+        planDelta(currentStep.level, reportedLevel, targetLevel)
+    } else {
+        0
+    }
+    val peak = maxOf(
+        workout.steps.maxOf { it.level },
+        (currentStep?.level ?: 0) + delta.coerceAtLeast(0),
+    ).coerceAtLeast(1)
     CardBlock {
         Text("PERCURSO DO TREINO", color = BikeColors.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp)
         Text(workout.name, color = BikeColors.text, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        val gap = planDeltaLabel(delta)
+        if (gap != null) {
+            Text(
+                "Borboleta $gap do bloco planejado",
+                color = if (delta > 0) BikeColors.danger else BikeColors.mint,
+                fontWeight = FontWeight.Bold,
+            )
+        }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -63,31 +103,42 @@ fun WorkoutProfileChart(workout: Workout, active: ActiveWorkout?) {
                     stepDurationMs = step.durationSec * 1000L,
                     finished = finished,
                 )
+                val stepDelta = if (current) delta else 0
                 val barColor = when {
+                    current && stepDelta > 0 -> BikeColors.danger
+                    current && stepDelta < 0 -> BikeColors.mint
                     current -> BikeColors.lime
                     index < currentIndex || (finished && index <= currentIndex) -> BikeColors.mint
                     else -> BikeColors.card2
                 }
+                val drawnLevel = if (current) step.level + stepDelta else step.level
                 Column(
                     Modifier.weight(step.durationSec.coerceAtLeast(1).toFloat()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        step.level.toString(),
-                        color = if (current) BikeColors.lime else BikeColors.muted,
+                        planDeltaLabel(stepDelta) ?: step.level.toString(),
+                        color = when {
+                            current && stepDelta > 0 -> BikeColors.danger
+                            current && stepDelta < 0 -> BikeColors.mint
+                            current -> BikeColors.lime
+                            else -> BikeColors.muted
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .height(112.dp),
+                            .height(barHeight),
                         contentAlignment = Alignment.BottomCenter,
                     ) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .fillMaxHeight((step.level / peak.toFloat()).coerceIn(0.08f, 1f))
+                                .fillMaxHeight((drawnLevel.coerceAtLeast(1) / peak.toFloat()).coerceIn(0.08f, 1f))
                                 .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
                                 .background(barColor)
                                 .then(

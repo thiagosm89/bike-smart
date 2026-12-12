@@ -51,9 +51,12 @@ fun BikeApp(viewModel: BikeViewModel) {
     ) {
         when (state.screen) {
             AppScreen.PAINEL -> DashboardScreen(state, viewModel)
+            AppScreen.TREINO_RIDE -> WorkoutRideScreen(state, viewModel)
             AppScreen.TREINOS -> WorkoutListScreen(state, viewModel)
             AppScreen.EDITOR -> WorkoutEditorScreen(state, viewModel)
             AppScreen.CONEXAO -> ConnectionScreen(state, viewModel)
+            AppScreen.PESSOAS -> PeopleScreen(state, viewModel)
+            AppScreen.HISTORICO -> HistoryScreen(state, viewModel)
         }
     }
 }

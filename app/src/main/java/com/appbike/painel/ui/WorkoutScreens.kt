@@ -72,9 +72,9 @@ fun WorkoutListScreen(state: DashState, viewModel: BikeViewModel) {
                     Text("+ ${workout.steps.size - 4} blocos", color = BikeColors.muted, fontSize = 13.sp)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PrimaryButton(Modifier.weight(1f), if (selected) "Usar este" else "Escolher") {
+                    PrimaryButton(Modifier.weight(1f), if (selected) "Abrir no painel" else "Escolher") {
                         viewModel.selectWorkout(workout.id)
-                        viewModel.goPainel()
+                        viewModel.openPlannedRide()
                     }
                     QuietButton("Editar") { viewModel.editWorkout(workout.id) }
                     QuietButton("Copiar") { viewModel.duplicateWorkout(workout.id) }

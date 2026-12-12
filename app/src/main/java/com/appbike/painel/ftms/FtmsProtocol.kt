@@ -27,6 +27,7 @@ const val OP_REQUEST_CONTROL = 0x00
 const val OP_SET_RESISTANCE = 0x04
 const val OP_START = 0x07
 const val OP_RESPONSE = 0x80
+const val STATUS_TARGET_RESISTANCE_CHANGED = 0x07
 
 const val RESULT_SUCCESS = 0x01
 const val RESULT_NOT_SUPPORTED = 0x02
@@ -125,6 +126,19 @@ fun encodeSetResistance(level: Int, format: ResistanceCommandFormat): ByteArray 
             byteArrayOf(OP_SET_RESISTANCE.toByte(), (safe and 0xFF).toByte(), (safe shr 8 and 0xFF).toByte())
         ResistanceCommandFormat.LEVEL_UINT8 ->
             byteArrayOf(OP_SET_RESISTANCE.toByte(), (safe and 0xFF).toByte())
+    }
+}
+
+/**
+ * Aviso da bike quando a marcha muda nela, inclusive pelas borboletas do guidão.
+ * O opcode 0x07 traz o novo nível: 1 byte cru, ou 2 bytes em décimos.
+ */
+fun parseTargetResistance(data: ByteArray): Double? {
+    if (data.isEmpty() || (data[0].toInt() and 0xFF) != STATUS_TARGET_RESISTANCE_CHANGED) return null
+    return when {
+        data.size >= 3 -> s16(data, 1).toDouble()
+        data.size >= 2 -> (data[1].toInt() and 0xFF).toDouble()
+        else -> null
     }
 }
 

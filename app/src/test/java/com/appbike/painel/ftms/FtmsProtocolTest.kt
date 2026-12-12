@@ -111,6 +111,15 @@ class FtmsProtocolTest {
     }
 
     @Test
+    fun readsResistanceChangedOnTheBikeShifter() {
+        assertEquals(12.0, parseTargetResistance(byteArrayOf(0x07, 0x0C))!!, 0.001)
+        val range = parseResistanceRange(byteArrayOf(0x0A, 0x00, 0x40, 0x01, 0x0A, 0x00))!!
+        val raw = parseTargetResistance(byteArrayOf(0x07, 0x40, 0x01))!!
+        assertEquals(32, resistanceToLevel(raw, range))
+        assertNull(parseTargetResistance(byteArrayOf(0x04)))
+    }
+
+    @Test
     fun readsControlPointSuccess() {
         val response = parseControlResponse(byteArrayOf(0x80.toByte(), 0x04, 0x01))!!
         assertEquals(0x04, response.requestOp)

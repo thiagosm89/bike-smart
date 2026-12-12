@@ -32,6 +32,8 @@ import com.appbike.painel.ftms.encodeSetResistance
 import com.appbike.painel.ftms.parseControlResponse
 import com.appbike.painel.ftms.parseIndoorBikeData
 import com.appbike.painel.ftms.parseResistanceRange
+import com.appbike.painel.ftms.parseTargetResistance
+import com.appbike.painel.ftms.resistanceToLevel
 import com.appbike.painel.ftms.resistanceFormatsToTry
 import com.appbike.painel.ftms.toHex
 import kotlinx.coroutines.CompletableDeferred
@@ -60,6 +62,7 @@ interface BikeListener {
     fun onRange(range: ResistanceRange)
     fun onControl(ready: Boolean, detail: String, format: ResistanceCommandFormat?)
     fun onPacket(hex: String)
+    fun onBikeLevel(level: Int)
 }
 
 @SuppressLint("MissingPermission")
@@ -242,6 +245,26 @@ class FtmsClient(
         postFlush()
     }
 
+    /** A bike mudou a marcha sozinha. Guarda o nível sem mandar comando de volta. */
+    fun noteExternalLevel(level: Int) {
+        desiredLevel = level
+        lastSentLevel = level
+        failedLevel = null
+    }
+
+    /** Manda o opcode de início da sessão FTMS, para a bike aceitar carga e pedal. */
+    fun startMachine() {
+        queue.trySend {
+            if (controlChar == null) return@trySend
+            writeControl(byteArrayOf(OP_REQUEST_CONTROL.toByte()), OP_REQUEST_CONTROL)
+            val started = writeControl(byteArrayOf(OP_START.toByte()), OP_START)
+            if (started == RESULT_SUCCESS) {
+                controlReady = true
+                listener.onControl(true, "Bike iniciada. Pode pedalar.", formatInUse)
+            }
+        }
+    }
+
     fun close() {
         disconnect()
         scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
@@ -411,8 +434,14 @@ class FtmsClient(
         val data = service.getCharacteristic(FtmsUuid.indoorBikeData)
         val control = service.getCharacteristic(FtmsUuid.controlPoint)
         val rangeChar = service.getCharacteristic(FtmsUuid.resistanceRange)
+        val statusChar = service.getCharacteristic(FtmsUuid.machineStatus)
         controlChar = control
         if (data != null) enable(gatt, data, indicate = false)
+        if (statusChar != null) {
+            val notify = statusChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
+            val indicate = statusChar.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+            if (notify || indicate) enable(gatt, statusChar, indicate = indicate && !notify)
+        }
         if (control != null) {
             val indicate = control.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
             enable(gatt, control, indicate)
@@ -584,7 +613,11 @@ class FtmsClient(
                     wait.complete(response.result)
                 }
             }
-            FtmsUuid.machineStatus -> listener.onPacket("status ${value.toHex()}")
+            FtmsUuid.machineStatus -> {
+                listener.onPacket("status ${value.toHex()}")
+                val raw = parseTargetResistance(value) ?: return
+                listener.onBikeLevel(resistanceToLevel(raw, range))
+            }
         }
     }
 

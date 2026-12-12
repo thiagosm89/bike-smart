@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.appbike.painel.audio.BundledMusic
 import com.appbike.painel.ble.LinkState
 import com.appbike.painel.ftms.pesoQualidade
 import com.appbike.painel.ui.theme.BikeColors
@@ -61,9 +61,6 @@ fun DashboardScreen(state: DashState, viewModel: BikeViewModel) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         Header(state, viewModel)
-        val chartWorkout = state.workouts.firstOrNull { workout ->
-            workout.id == (state.active?.workoutId ?: state.selectedWorkoutId)
-        }
         BoxWithConstraints(
             Modifier
                 .weight(1f)
@@ -76,9 +73,6 @@ fun DashboardScreen(state: DashState, viewModel: BikeViewModel) {
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (chartWorkout != null && chartWorkout.steps.isNotEmpty()) {
-                    WorkoutProfileChart(chartWorkout, state.active)
-                }
                 if (wide) {
                     Row(
                         Modifier.height(IntrinsicSize.Min),
@@ -104,38 +98,24 @@ fun DashboardScreen(state: DashState, viewModel: BikeViewModel) {
 
 @Composable
 private fun Header(state: DashState, viewModel: BikeViewModel) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(
-                    Modifier
-                        .size(12.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(linkColor(state)),
-                )
-                Text("Painel Smart 13K", color = BikeColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-            }
-            Text(
-                statusLine(state),
-                color = BikeColors.muted,
-                fontSize = 14.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier
+                    .size(12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(linkColor(state)),
             )
+            Text("Treino livre", color = BikeColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
         }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TonalButton("Treinos") { viewModel.openWorkouts() }
-            TonalButton(if (state.link == LinkState.READY) "Trocar bike" else "Conectar") {
-                viewModel.openConnection()
-            }
-        }
+        Text(
+            statusLine(state),
+            color = BikeColors.muted,
+            fontSize = 14.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        AppMenu(state, viewModel)
     }
 }
 
@@ -150,8 +130,8 @@ private fun Metrics(state: DashState) {
                 color = BikeColors.lime,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Black,
-                fontSize = 88.sp,
-                lineHeight = 88.sp,
+                fontSize = 104.sp,
+                lineHeight = 104.sp,
             )
             Text(
                 "km/h",
@@ -171,76 +151,50 @@ private fun Metrics(state: DashState) {
         )
         MetricCard(
             modifier = Modifier.weight(1f),
-            label = "Peso",
-            value = formatInt(level),
-            unit = if (level == null) "nível" else pesoQualidade(level, state.maxLevel),
-            accent = BikeColors.amber,
-        )
-        MetricCard(
-            modifier = Modifier.weight(1f),
             label = "Potência",
             value = formatInt(state.powerW),
             unit = "W",
             accent = BikeColors.text,
+        )
+        MetricCard(
+            modifier = Modifier.weight(1f),
+            label = "Calorias",
+            value = formatNumber(state.caloriesKcal, 0),
+            unit = "kcal",
+            accent = BikeColors.amber,
         )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         SmallStat(Modifier.weight(1f), "Distância", "${formatNumber(state.distanceKm, 2)} km")
         SmallStat(Modifier.weight(1f), "Tempo", formatClock(state.elapsedMs))
         SmallStat(Modifier.weight(1f), "FC", if (state.heartRate == null) "—" else "${state.heartRate} bpm")
+        SmallStat(
+            Modifier.weight(1f),
+            "Peso",
+            if (level == null) "—" else "$level · ${pesoQualidade(level, state.maxLevel)}",
+        )
     }
 }
 
 @Composable
 private fun RideControls(state: DashState, viewModel: BikeViewModel) {
-    val active = state.active
-    val selected = state.workouts.firstOrNull { it.id == state.selectedWorkoutId }
     CardBlock {
-        if (active == null) {
-            Text("TREINO", color = BikeColors.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Text(
-                selected?.name ?: "Nenhum treino escolhido",
-                color = BikeColors.text,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                if (selected == null) "Monte os blocos de peso antes de pedalar."
-                else "${selected.steps.size} blocos · ${formatClock(selected.totalSec * 1000L)}",
-                color = BikeColors.muted,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryButton(Modifier.weight(1f), "Iniciar treino") { viewModel.startSelectedWorkout() }
-                TonalButton("Zerar") { viewModel.resetRide() }
+        Text("BIKE", color = BikeColors.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(
+            if (state.sessionActive) "Sessão aberta" else "Parada",
+            color = BikeColors.text,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            "O botão inicia a bike e passa a contar tempo, distância e calorias. As borboletas mudam o peso nesta tela.",
+            color = BikeColors.muted,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton(Modifier.weight(1f), if (state.sessionActive) "Encerrar pedal" else "Iniciar bike") {
+                if (state.sessionActive) viewModel.stopBike() else viewModel.startBike()
             }
-        } else {
-            Text(active.name.uppercase(), color = BikeColors.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Text(active.stepName, color = BikeColors.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            val caption = when {
-                active.finished -> "Treino concluído"
-                active.paused -> "Pausado · bloco ${active.stepIndex + 1} de ${active.stepCount}"
-                else -> "Bloco ${active.stepIndex + 1} de ${active.stepCount}"
-            }
-            Text(caption, color = BikeColors.muted)
-            Text(
-                if (active.finished) formatClock(active.elapsedMs) else formatClock(active.remainingInStepMs),
-                color = BikeColors.lime,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Black,
-                fontSize = 48.sp,
-            )
-            Text(if (active.finished) "tempo total" else "restante neste bloco", color = BikeColors.muted, fontSize = 13.sp)
-            if (active.nextName != null && !active.finished) {
-                Text("Próximo: ${active.nextName} · peso ${active.nextLevel}", color = BikeColors.muted)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!active.finished) {
-                    PrimaryButton(Modifier.weight(1f), if (active.paused) "Continuar" else "Pausar") {
-                        viewModel.pauseOrResume()
-                    }
-                }
-                TonalButton("Encerrar") { viewModel.stopWorkout() }
-            }
+            TonalButton("Zerar") { viewModel.resetRide() }
         }
     }
     LevelControl(state, viewModel)
@@ -259,7 +213,7 @@ private fun RideControls(state: DashState, viewModel: BikeViewModel) {
 }
 
 @Composable
-private fun MusicCard(state: DashState, viewModel: BikeViewModel) {
+internal fun MusicCard(state: DashState, viewModel: BikeViewModel) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         viewModel.addTracks(uris)
     }
@@ -279,6 +233,7 @@ private fun MusicCard(state: DashState, viewModel: BikeViewModel) {
             color = BikeColors.muted,
             fontSize = 13.sp,
         )
+        Text(BundledMusic.CREDIT, color = BikeColors.muted, fontSize = 12.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = viewModel::previousTrack, enabled = state.tracks.isNotEmpty()) {
                 Icon(Icons.Filled.SkipPrevious, contentDescription = "Faixa anterior", tint = BikeColors.text)

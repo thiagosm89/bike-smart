@@ -11,6 +11,7 @@ import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.appbike.painel.audio.BundledMusic
 import com.appbike.painel.audio.PlaylistPlayer
 import com.appbike.painel.audio.RideTrack
 import com.appbike.painel.ble.BikeListener
@@ -18,8 +19,11 @@ import com.appbike.painel.ble.DiscoveredBike
 import com.appbike.painel.ble.FtmsClient
 import com.appbike.painel.ble.LinkState
 import com.appbike.painel.data.AppStore
+import com.appbike.painel.data.RideRecord
+import com.appbike.painel.data.Rider
 import com.appbike.painel.ftms.IndoorBikeSample
 import com.appbike.painel.ftms.ResistanceCommandFormat
+import com.appbike.painel.ftms.rideCaloriesKcal
 import com.appbike.painel.ftms.ResistanceRange
 import com.appbike.painel.ftms.Workout
 import com.appbike.painel.ftms.WorkoutEngine
@@ -35,10 +39,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.Year
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-enum class AppScreen { PAINEL, TREINOS, EDITOR, CONEXAO }
+enum class AppScreen { PAINEL, TREINO_RIDE, TREINOS, EDITOR, CONEXAO, PESSOAS, HISTORICO }
 
 enum class UiEvent { RequestPermissions, RequestEnableBluetooth }
 
@@ -94,12 +99,18 @@ data class DashState(
     val tracks: List<RideTrack> = emptyList(),
     val musicIndex: Int = 0,
     val musicPlaying: Boolean = false,
+    val riders: List<Rider> = emptyList(),
+    val riderId: String? = null,
+    val history: List<RideRecord> = emptyList(),
+    val caloriesKcal: Double = 0.0,
+    val sessionActive: Boolean = false,
 )
 
 class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     private val store = AppStore(app)
     private val client = FtmsClient(app, this)
-    private val savedTracks = store.loadTracks()
+    private val savedTracks = store.tracksForStartup(BundledMusic.tracks)
+    private val savedRiders = store.loadRiders()
     private val _state = MutableStateFlow(
         DashState(
             workouts = store.loadWorkouts(),
@@ -108,6 +119,9 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
             autoReconnect = store.autoReconnect,
             lastName = store.lastName,
             tracks = savedTracks,
+            riders = savedRiders,
+            riderId = store.selectedRiderId?.takeIf { id -> savedRiders.any { it.id == id } } ?: savedRiders.firstOrNull()?.id,
+            history = store.loadHistory(),
         ),
     )
     private val player = PlaylistPlayer(app) { index, playing ->
@@ -127,6 +141,16 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     private var rawSpeed = 0.0
     private var sessionMs = 0L
     private var sessionRunning = false
+    private var sessionOpen = false
+    private var sessionTitle = "Livre"
+    private var sessionStartedAt = 0L
+    private var kcal = 0.0
+    private var powerIntegral = 0.0
+    private var powerTime = 0.0
+    private var speedIntegral = 0.0
+    private var speedTime = 0.0
+    private var cadenceIntegral = 0.0
+    private var cadenceTime = 0.0
     private var simCadence = 0.0
     private var simSpeed = 0.0
     private var simDistance = 0.0
@@ -229,6 +253,88 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         _state.update { it.copy(screen = AppScreen.PAINEL) }
     }
 
+    fun openPlannedRide() {
+        client.stopScan()
+        _state.update { it.copy(screen = AppScreen.TREINO_RIDE) }
+    }
+
+    fun openPeople() {
+        client.stopScan()
+        _state.update { it.copy(screen = AppScreen.PESSOAS) }
+    }
+
+    fun openHistory() {
+        client.stopScan()
+        _state.update { it.copy(screen = AppScreen.HISTORICO) }
+    }
+
+    fun selectRider(id: String) {
+        store.selectedRiderId = id
+        _state.update { it.copy(riderId = id) }
+    }
+
+    fun saveRider(rider: Rider) {
+        val name = rider.name.trim()
+        if (name.isEmpty()) {
+            show("Informe o nome de quem vai pedalar.")
+            return
+        }
+        val year = Year.now().value
+        val clean = rider.copy(
+            name = name,
+            birthYear = rider.birthYear.coerceIn(1920, year - 8),
+            weightKg = rider.weightKg.coerceIn(30.0, 250.0),
+            heightCm = rider.heightCm.coerceIn(120, 230),
+            goalWeightKg = rider.goalWeightKg.coerceIn(30.0, 250.0),
+        )
+        val list = (_state.value.riders.filterNot { it.id == clean.id } + clean).sortedBy { it.name }
+        store.saveRiders(list)
+        store.selectedRiderId = clean.id
+        _state.update { it.copy(riders = list, riderId = clean.id, status = "${clean.name} está no pedal.") }
+    }
+
+    fun deleteRider(id: String) {
+        val list = _state.value.riders.filterNot { it.id == id }
+        val history = _state.value.history.filterNot { it.riderId == id }
+        store.saveRiders(list)
+        store.saveHistory(history)
+        val next = if (_state.value.riderId == id) list.firstOrNull()?.id else _state.value.riderId
+        store.selectedRiderId = next
+        _state.update { it.copy(riders = list, riderId = next, history = history) }
+    }
+
+    fun startBike() {
+        if (engine != null) {
+            closeSession()
+            engine = null
+            appliedStep = -1
+            nudgedStep = -1
+            player.pause()
+            _state.update { it.copy(active = null) }
+        }
+        openSession("Livre")
+        if (!_state.value.demo) client.startMachine()
+        _state.update {
+            it.copy(
+                screen = AppScreen.PAINEL,
+                status = if (it.demo || it.link == LinkState.READY) {
+                    "Pedal livre iniciado."
+                } else {
+                    "Pedal livre iniciado. Conecte a bike para ela obedecer."
+                },
+            )
+        }
+    }
+
+    fun stopBike() {
+        if (engine != null) {
+            stopWorkout()
+        } else {
+            closeSession()
+            player.pause()
+        }
+    }
+
     fun goBack() {
         val screen = _state.value.screen
         if (screen == AppScreen.EDITOR) {
@@ -289,13 +395,19 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
             _state.update { it.copy(screen = AppScreen.TREINOS) }
             return
         }
+        openSession(workout.name)
         engine = WorkoutEngine(workout).also { it.start() }
         appliedStep = -1
         nudgedStep = -1
-        sessionRunning = false
         publishActive(sendLevel = true)
         if (_state.value.tracks.isNotEmpty()) player.play()
-        _state.update { it.copy(screen = AppScreen.PAINEL, status = if (it.link == LinkState.READY || it.demo) it.status else "Treino armado. Conecte a bike para aplicar o peso.") }
+        if (!_state.value.demo) client.startMachine()
+        _state.update {
+            it.copy(
+                screen = AppScreen.TREINO_RIDE,
+                status = if (it.link == LinkState.READY || it.demo) it.status else "Treino armado. Conecte a bike para aplicar o peso.",
+            )
+        }
     }
 
     fun pauseOrResume() {
@@ -304,14 +416,17 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         if (active.running) {
             active.pause()
             player.pause()
+            sessionRunning = false
         } else {
             active.resume()
+            sessionRunning = sessionOpen
             if (_state.value.tracks.isNotEmpty()) player.play()
         }
         publishActive(sendLevel = false)
     }
 
     fun stopWorkout() {
+        closeSession()
         engine = null
         appliedStep = -1
         nudgedStep = -1
@@ -355,13 +470,14 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     fun previousTrack() = player.previous()
 
     fun resetRide() {
-        stopWorkout()
+        if (engine != null || sessionOpen) stopWorkout()
         sessionMs = 0
-        sessionRunning = false
+        kcal = 0.0
+        clearIntegrals()
         integratedMeters = 0.0
         simDistance = 0.0
         distanceBaseline = null
-        _state.update { it.copy(elapsedMs = 0, distanceKm = 0.0) }
+        _state.update { it.copy(elapsedMs = 0, distanceKm = 0.0, caloriesKcal = 0.0, sessionActive = false) }
     }
 
     fun toggleDemo() {
@@ -493,6 +609,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         if (state == LinkState.DISCONNECTED && wasReady && engine?.running == true) {
             engine?.pause()
             player.pause()
+            sessionRunning = false
         }
         _state.update {
             val keepMetrics = state == LinkState.READY || it.demo
@@ -520,26 +637,39 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         val speed = sample.speedKmh
         if (speed != null) rawSpeed = speed
         val level = sample.resistanceRaw?.let { resistanceToLevel(it, range) }
+        if (level != null) adoptBikeLevel(level)
         var distanceKm = _state.value.distanceKm
-        if (sample.distanceMeters != null) {
-            if (distanceBaseline == null) distanceBaseline = sample.distanceMeters
-            distanceKm = (sample.distanceMeters - (distanceBaseline ?: sample.distanceMeters)).coerceAtLeast(0) / 1000.0
-        } else if (deltaSec > 0) {
-            integratedMeters += rawSpeed / 3.6 * deltaSec
-            distanceKm = integratedMeters / 1000.0
+        if (sessionRunning) {
+            if (sample.distanceMeters != null) {
+                if (distanceBaseline == null) distanceBaseline = sample.distanceMeters
+                distanceKm = (sample.distanceMeters - (distanceBaseline ?: sample.distanceMeters)).coerceAtLeast(0) / 1000.0
+            } else if (deltaSec > 0) {
+                integratedMeters += rawSpeed / 3.6 * deltaSec
+                distanceKm = integratedMeters / 1000.0
+            }
         }
-        val moving = (sample.cadenceRpm ?: 0.0) > 5.0 || (sample.speedKmh ?: 0.0) > 1.0
-        if (moving && engine == null && !sessionRunning && sessionMs == 0L) sessionRunning = true
+        val smoothedSpeed = speed?.let { smooth(_state.value.speedKmh, it) } ?: _state.value.speedKmh
+        val smoothedCadence = sample.cadenceRpm?.let { smooth(_state.value.cadenceRpm, it) } ?: _state.value.cadenceRpm
+        if (sessionRunning) {
+            addEnergy(deltaSec, sample.powerWatts ?: 0, smoothedSpeed, smoothedCadence)
+        }
         _state.update { current ->
             current.copy(
-                speedKmh = speed?.let { smooth(current.speedKmh, it) } ?: current.speedKmh,
-                cadenceRpm = sample.cadenceRpm?.let { smooth(current.cadenceRpm, it) } ?: current.cadenceRpm,
+                speedKmh = smoothedSpeed ?: current.speedKmh,
+                cadenceRpm = smoothedCadence ?: current.cadenceRpm,
                 powerW = sample.powerWatts ?: current.powerW,
                 heartRate = sample.heartRate ?: current.heartRate,
                 reportedLevel = level ?: current.reportedLevel,
-                distanceKm = distanceKm,
+                targetLevel = if (level != null && engine == null) level else current.targetLevel,
+                distanceKm = if (sessionRunning) distanceKm else current.distanceKm,
+                caloriesKcal = kcal,
             )
         }
+    }
+
+    override fun onBikeLevel(level: Int) {
+        if (_state.value.demo) return
+        adoptBikeLevel(level)
     }
 
     override fun onRange(range: ResistanceRange) {
@@ -581,8 +711,16 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         if (active != null) {
             val wasFinished = active.finished
             if (active.running) active.tick(deltaMs)
-            if (!wasFinished && active.finished) player.pause()
+            if (!wasFinished && active.finished) {
+                player.pause()
+                publishActive(sendLevel = false)
+                closeSession()
+                return
+            }
             publishActive(sendLevel = active.stepIndex != appliedStep && !active.finished)
+            if (sessionRunning) {
+                _state.update { it.copy(caloriesKcal = kcal) }
+            }
             return
         }
         if (sessionRunning) {
@@ -599,10 +737,10 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         val wobble = sin(SystemClock.elapsedRealtime() / 900.0) * 1.3
         simSpeed = (simCadence * 0.31 * (1.08 - level / 110.0) + wobble).coerceAtLeast(0.0)
         if (!current.demoPedaling) simSpeed *= 0.4
-        simDistance += simSpeed / 3.6 * seconds
         val power = (simCadence * level * 0.38).roundToInt()
-        if ((simCadence > 5 || simSpeed > 1) && engine == null && !sessionRunning && sessionMs == 0L) {
-            sessionRunning = true
+        if (sessionRunning) {
+            simDistance += simSpeed / 3.6 * seconds
+            addEnergy(seconds, power, simSpeed, simCadence)
         }
         _state.update {
             it.copy(
@@ -611,7 +749,8 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
                 powerW = power,
                 reportedLevel = level,
                 targetLevel = level,
-                distanceKm = simDistance / 1000.0,
+                distanceKm = if (sessionOpen) simDistance / 1000.0 else it.distanceKm,
+                caloriesKcal = kcal,
             )
         }
     }
@@ -655,6 +794,103 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
 
     private fun show(message: String) {
         _state.update { it.copy(status = message) }
+    }
+
+    private fun riderWeight(): Double? =
+        _state.value.riders.firstOrNull { it.id == _state.value.riderId }?.weightKg
+
+    private fun addEnergy(dtSec: Double, watts: Int, speed: Double?, cadence: Double?) {
+        if (!sessionRunning || dtSec <= 0.0) return
+        if (watts > 0) {
+            kcal += rideCaloriesKcal(watts, dtSec, riderWeight())
+            powerIntegral += watts * dtSec
+            powerTime += dtSec
+        }
+        if (speed != null && speed > 0.0) {
+            speedIntegral += speed * dtSec
+            speedTime += dtSec
+        }
+        if (cadence != null && cadence > 0.0) {
+            cadenceIntegral += cadence * dtSec
+            cadenceTime += dtSec
+        }
+    }
+
+    private fun clearIntegrals() {
+        powerIntegral = 0.0
+        powerTime = 0.0
+        speedIntegral = 0.0
+        speedTime = 0.0
+        cadenceIntegral = 0.0
+        cadenceTime = 0.0
+    }
+
+    private fun openSession(title: String) {
+        if (sessionOpen) closeSession()
+        sessionOpen = true
+        sessionRunning = true
+        sessionTitle = title
+        sessionStartedAt = System.currentTimeMillis()
+        sessionMs = 0L
+        kcal = 0.0
+        clearIntegrals()
+        integratedMeters = 0.0
+        simDistance = 0.0
+        distanceBaseline = null
+        _state.update {
+            it.copy(sessionActive = true, caloriesKcal = 0.0, elapsedMs = 0, distanceKm = 0.0)
+        }
+    }
+
+    private fun closeSession() {
+        if (!sessionOpen) {
+            sessionRunning = false
+            _state.update { it.copy(sessionActive = false) }
+            return
+        }
+        sessionRunning = false
+        val duration = engine?.elapsedTotalMs() ?: sessionMs
+        val riderId = _state.value.riderId
+        val saved = duration >= 15_000L && riderId != null
+        val history = if (saved) {
+            val record = RideRecord(
+                id = newId(),
+                riderId = riderId,
+                startedAtMs = sessionStartedAt,
+                durationMs = duration,
+                distanceKm = _state.value.distanceKm,
+                calories = kcal,
+                avgSpeedKmh = if (speedTime > 0.0) speedIntegral / speedTime else 0.0,
+                avgPowerW = if (powerTime > 0.0) (powerIntegral / powerTime).roundToInt() else 0,
+                avgCadence = if (cadenceTime > 0.0) (cadenceIntegral / cadenceTime).roundToInt() else 0,
+                title = sessionTitle,
+            )
+            val next = (listOf(record) + _state.value.history).take(200)
+            store.saveHistory(next)
+            next
+        } else {
+            _state.value.history
+        }
+        sessionOpen = false
+        val note = when {
+            saved -> "Treino salvo no histórico."
+            riderId == null && duration >= 15_000L -> "Cadastre a pessoa para guardar o treino."
+            else -> _state.value.status
+        }
+        _state.update { it.copy(sessionActive = false, history = history, caloriesKcal = kcal, status = note) }
+    }
+
+    private fun adoptBikeLevel(level: Int) {
+        val freeRide = engine == null
+        val current = _state.value
+        if (current.reportedLevel == level && (!freeRide || current.targetLevel == level)) return
+        if (freeRide) client.noteExternalLevel(level)
+        _state.update {
+            it.copy(
+                reportedLevel = level,
+                targetLevel = if (freeRide) level else it.targetLevel,
+            )
+        }
     }
 
     private fun blankStep(): WorkoutStep = WorkoutStep(newId(), "Bloco", 60, 8)

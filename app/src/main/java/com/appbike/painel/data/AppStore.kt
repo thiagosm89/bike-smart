@@ -50,6 +50,14 @@ class AppStore(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO, value).apply()
         }
 
+    fun tracksForStartup(defaults: List<RideTrack>): List<RideTrack> {
+        if (!prefs.contains(KEY_TRACKS)) {
+            saveTracks(defaults)
+            return defaults
+        }
+        return loadTracks()
+    }
+
     fun loadTracks(): List<RideTrack> {
         val raw = prefs.getString(KEY_TRACKS, null) ?: return emptyList()
         return try {
@@ -74,6 +82,38 @@ class AppStore(context: Context) {
         prefs.edit().putString(KEY_TRACKS, array.toString()).apply()
     }
 
+    fun loadRiders(): List<Rider> {
+        val raw = prefs.getString(KEY_RIDERS, null) ?: return emptyList()
+        return try {
+            parseRiders(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveRiders(riders: List<Rider>) {
+        prefs.edit().putString(KEY_RIDERS, ridersToJson(riders)).apply()
+    }
+
+    var selectedRiderId: String?
+        get() = prefs.getString(KEY_RIDER, null)
+        set(value) {
+            prefs.edit().putString(KEY_RIDER, value).apply()
+        }
+
+    fun loadHistory(): List<RideRecord> {
+        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        return try {
+            parseHistory(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveHistory(records: List<RideRecord>) {
+        prefs.edit().putString(KEY_HISTORY, historyToJson(records)).apply()
+    }
+
     var formatOverride: ResistanceCommandFormat?
         get() = prefs.getString(KEY_FORMAT, null)?.let { name ->
             ResistanceCommandFormat.entries.firstOrNull { it.name == name }
@@ -90,6 +130,9 @@ class AppStore(context: Context) {
         private const val KEY_AUTO = "auto"
         private const val KEY_FORMAT = "format"
         private const val KEY_TRACKS = "tracks"
+        private const val KEY_RIDERS = "riders"
+        private const val KEY_RIDER = "rider"
+        private const val KEY_HISTORY = "history"
     }
 }
 
@@ -140,6 +183,87 @@ internal fun parseWorkouts(raw: String): List<Workout> {
                     id = obj.getString("id"),
                     name = obj.getString("name"),
                     steps = steps,
+                ),
+            )
+        }
+    }
+}
+
+internal fun ridersToJson(riders: List<Rider>): String {
+    val array = JSONArray()
+    riders.forEach { rider ->
+        array.put(
+            JSONObject()
+                .put("id", rider.id)
+                .put("name", rider.name)
+                .put("sex", rider.sex.name)
+                .put("birthYear", rider.birthYear)
+                .put("weightKg", rider.weightKg)
+                .put("heightCm", rider.heightCm)
+                .put("goalWeightKg", rider.goalWeightKg),
+        )
+    }
+    return array.toString()
+}
+
+internal fun parseRiders(raw: String): List<Rider> {
+    val array = JSONArray(raw)
+    return buildList {
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            val sex = Sex.entries.firstOrNull { it.name == obj.getString("sex") } ?: Sex.FEMININO
+            add(
+                Rider(
+                    id = obj.getString("id"),
+                    name = obj.getString("name"),
+                    sex = sex,
+                    birthYear = obj.getInt("birthYear"),
+                    weightKg = obj.getDouble("weightKg"),
+                    heightCm = obj.getInt("heightCm"),
+                    goalWeightKg = obj.getDouble("goalWeightKg"),
+                ),
+            )
+        }
+    }
+}
+
+internal fun historyToJson(records: List<RideRecord>): String {
+    val array = JSONArray()
+    records.forEach { record ->
+        array.put(
+            JSONObject()
+                .put("id", record.id)
+                .put("riderId", record.riderId)
+                .put("startedAtMs", record.startedAtMs)
+                .put("durationMs", record.durationMs)
+                .put("distanceKm", record.distanceKm)
+                .put("calories", record.calories)
+                .put("avgSpeedKmh", record.avgSpeedKmh)
+                .put("avgPowerW", record.avgPowerW)
+                .put("avgCadence", record.avgCadence)
+                .put("title", record.title),
+        )
+    }
+    return array.toString()
+}
+
+internal fun parseHistory(raw: String): List<RideRecord> {
+    val array = JSONArray(raw)
+    return buildList {
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            add(
+                RideRecord(
+                    id = obj.getString("id"),
+                    riderId = obj.getString("riderId"),
+                    startedAtMs = obj.getLong("startedAtMs"),
+                    durationMs = obj.getLong("durationMs"),
+                    distanceKm = obj.getDouble("distanceKm"),
+                    calories = obj.getDouble("calories"),
+                    avgSpeedKmh = obj.getDouble("avgSpeedKmh"),
+                    avgPowerW = obj.getInt("avgPowerW"),
+                    avgCadence = obj.getInt("avgCadence"),
+                    title = obj.getString("title"),
                 ),
             )
         }
