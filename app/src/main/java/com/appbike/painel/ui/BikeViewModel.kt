@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.appbike.painel.audio.BundledMusic
 import com.appbike.painel.audio.PlaylistPlayer
 import com.appbike.painel.audio.RideTrack
+import com.appbike.painel.audio.VoiceCapture
 import com.appbike.painel.ble.BikeListener
 import com.appbike.painel.ble.DiscoveredBike
 import com.appbike.painel.ble.FtmsClient
@@ -28,10 +29,18 @@ import com.appbike.painel.ftms.ResistanceRange
 import com.appbike.painel.ftms.Workout
 import com.appbike.painel.ftms.WorkoutEngine
 import com.appbike.painel.ftms.WorkoutStep
+import com.appbike.painel.ftms.CoachExchange
+import com.appbike.painel.ftms.coachMemoryRaw
+import com.appbike.painel.ftms.coachRequestJson
 import com.appbike.painel.ftms.defaultWorkouts
 import com.appbike.painel.ftms.newId
+import com.appbike.painel.ftms.parseCoachReply
 import com.appbike.painel.ftms.resistanceToLevel
+import com.appbike.painel.net.openAiCoachReply
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -43,7 +52,7 @@ import java.time.Year
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-enum class AppScreen { PAINEL, TREINO_RIDE, TREINOS, EDITOR, CONEXAO, PESSOAS, HISTORICO, DESEMPENHO }
+enum class AppScreen { PAINEL, TREINO_RIDE, TREINOS, EDITOR, VOZ, CONEXAO, PESSOAS, HISTORICO, DESEMPENHO, CONFIG }
 
 enum class UiEvent { RequestPermissions, RequestEnableBluetooth }
 
@@ -104,6 +113,14 @@ data class DashState(
     val history: List<RideRecord> = emptyList(),
     val caloriesKcal: Double = 0.0,
     val sessionActive: Boolean = false,
+    val ridePlan: Workout? = null,
+    val voiceTranscript: String = "",
+    val coachExchanges: List<CoachExchange> = emptyList(),
+    val coachProposals: List<Workout> = emptyList(),
+    val voiceListening: Boolean = false,
+    val voiceBusy: Boolean = false,
+    val voiceNote: String = "",
+    val openAiReady: Boolean = false,
 )
 
 class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
@@ -111,17 +128,24 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     private val client = FtmsClient(app, this)
     private val savedTracks = store.tracksForStartup(BundledMusic.tracks)
     private val savedRiders = store.loadRiders()
+    private val initialRiderId = store.selectedRiderId?.takeIf { id -> savedRiders.any { it.id == id } }
+        ?: savedRiders.firstOrNull()?.id
+    private val initialWorkouts = store.workoutsOf(initialRiderId)
+    private val initialSelected = store.selectedOf(initialRiderId) ?: initialWorkouts.firstOrNull()?.id
+    private val voice = VoiceCapture(app)
+    private var coachJob: Job? = null
     private val _state = MutableStateFlow(
         DashState(
-            workouts = store.loadWorkouts(),
-            selectedWorkoutId = store.selectedWorkoutId ?: store.loadWorkouts().firstOrNull()?.id,
+            workouts = initialWorkouts,
+            selectedWorkoutId = initialSelected,
             formatOverride = store.formatOverride,
             autoReconnect = store.autoReconnect,
             lastName = store.lastName,
             tracks = savedTracks,
             riders = savedRiders,
-            riderId = store.selectedRiderId?.takeIf { id -> savedRiders.any { it.id == id } } ?: savedRiders.firstOrNull()?.id,
+            riderId = initialRiderId,
             history = store.loadHistory(),
+            openAiReady = store.hasOpenAiKey(),
         ),
     )
     private val player = PlaylistPlayer(app) { index, playing ->
@@ -156,6 +180,8 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     private var simDistance = 0.0
 
     init {
+        if (initialSelected != null) store.saveSelected(initialRiderId, initialSelected)
+        if (store.selectedRiderId != initialRiderId) store.selectedRiderId = initialRiderId
         player.updateTracks(savedTracks)
         client.setFormatOverride(store.formatOverride)
         viewModelScope.launch {
@@ -273,6 +299,11 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         _state.update { it.copy(screen = AppScreen.DESEMPENHO) }
     }
 
+    fun openSettings() {
+        client.stopScan()
+        _state.update { it.copy(screen = AppScreen.CONFIG) }
+    }
+
     fun deleteRide(id: String) {
         val history = _state.value.history.filterNot { it.id == id }
         store.saveHistory(history)
@@ -281,7 +312,14 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
 
     fun selectRider(id: String) {
         store.selectedRiderId = id
-        _state.update { it.copy(riderId = id) }
+        val workouts = store.workoutsOf(id)
+        val selected = store.selectedOf(id) ?: workouts.firstOrNull()?.id
+        if (selected != null) store.saveSelected(id, selected)
+        val samePerson = _state.value.riderId == id
+        _state.update {
+            val next = it.copy(riderId = id, workouts = workouts, selectedWorkoutId = selected)
+            if (samePerson) next else next.copy(coachExchanges = emptyList(), coachProposals = emptyList(), voiceTranscript = "")
+        }
     }
 
     fun saveRider(rider: Rider) {
@@ -301,17 +339,49 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         val list = (_state.value.riders.filterNot { it.id == clean.id } + clean).sortedBy { it.name }
         store.saveRiders(list)
         store.selectedRiderId = clean.id
-        _state.update { it.copy(riders = list, riderId = clean.id, status = "${clean.name} está no pedal.") }
+        val workouts = store.workoutsOf(clean.id)
+        val selected = store.selectedOf(clean.id) ?: workouts.firstOrNull()?.id
+        if (selected != null) store.saveSelected(clean.id, selected)
+        val switchingPerson = _state.value.riderId != clean.id
+        _state.update {
+            val next = it.copy(
+                riders = list,
+                riderId = clean.id,
+                workouts = workouts,
+                selectedWorkoutId = selected,
+                status = "${clean.name} está no pedal.",
+            )
+            if (switchingPerson) next.copy(coachExchanges = emptyList(), coachProposals = emptyList(), voiceTranscript = "") else next
+        }
     }
 
     fun deleteRider(id: String) {
         val list = _state.value.riders.filterNot { it.id == id }
         val history = _state.value.history.filterNot { it.riderId == id }
+        store.dropWorkouts(id)
         store.saveRiders(list)
         store.saveHistory(history)
-        val next = if (_state.value.riderId == id) list.firstOrNull()?.id else _state.value.riderId
+        val switching = _state.value.riderId == id
+        val next = if (switching) list.firstOrNull()?.id else _state.value.riderId
         store.selectedRiderId = next
-        _state.update { it.copy(riders = list, riderId = next, history = history) }
+        val workouts = if (switching) store.workoutsOf(next) else _state.value.workouts
+        val selected = if (switching) {
+            val chosen = store.selectedOf(next) ?: workouts.firstOrNull()?.id
+            if (chosen != null) store.saveSelected(next, chosen)
+            chosen
+        } else {
+            _state.value.selectedWorkoutId
+        }
+        _state.update {
+            val cleared = it.copy(
+                riders = list,
+                riderId = next,
+                history = history,
+                workouts = workouts,
+                selectedWorkoutId = selected,
+            )
+            if (switching) cleared.copy(coachExchanges = emptyList(), coachProposals = emptyList(), voiceTranscript = "") else cleared
+        }
     }
 
     fun startBike() {
@@ -322,7 +392,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
             nudgedStep = -1
             player.pause()
             if (!_state.value.demo) client.stopMachine()
-            _state.update { it.copy(active = null) }
+            _state.update { it.copy(active = null, ridePlan = null) }
         }
         openSession("Livre")
         if (!_state.value.demo) client.startMachine()
@@ -350,7 +420,11 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
 
     fun goBack() {
         val screen = _state.value.screen
-        if (screen == AppScreen.EDITOR) {
+        if (screen == AppScreen.VOZ) {
+            coachJob?.cancel()
+            voice.release()
+            _state.update { it.copy(screen = AppScreen.TREINOS, draft = null, voiceListening = false, voiceBusy = false) }
+        } else if (screen == AppScreen.EDITOR) {
             _state.update { it.copy(screen = AppScreen.TREINOS, draft = null) }
         } else if (screen != AppScreen.PAINEL) {
             goPainel()
@@ -396,8 +470,8 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     }
 
     fun selectWorkout(id: String) {
-        store.selectedWorkoutId = id
-        _state.update { it.copy(selectedWorkoutId = id) }
+        store.saveSelected(_state.value.riderId, id)
+        _state.update { it.copy(selectedWorkoutId = id.ifBlank { null }) }
     }
 
     fun startSelectedWorkout() {
@@ -418,6 +492,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         _state.update {
             it.copy(
                 screen = AppScreen.TREINO_RIDE,
+                ridePlan = workout,
                 status = if (it.link == LinkState.READY || it.demo) it.status else "Treino armado. Conecte a bike para aplicar o peso.",
             )
         }
@@ -447,7 +522,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         appliedStep = -1
         nudgedStep = -1
         player.pause()
-        _state.update { it.copy(active = null) }
+        _state.update { it.copy(active = null, ridePlan = null) }
     }
 
     fun addTracks(uris: List<Uri>) {
@@ -721,6 +796,8 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     }
 
     override fun onCleared() {
+        coachJob?.cancel()
+        voice.release()
         player.release()
         client.close()
         super.onCleared()
@@ -811,8 +888,188 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     }
 
     private fun saveList(workouts: List<Workout>) {
-        store.saveWorkouts(workouts)
+        store.saveWorkouts(_state.value.riderId, workouts)
         _state.update { it.copy(workouts = workouts) }
+    }
+
+    fun openVoice() {
+        val rider = _state.value.riders.firstOrNull { it.id == _state.value.riderId }
+        _state.update {
+            it.copy(
+                screen = AppScreen.VOZ,
+                voiceListening = false,
+                voiceBusy = false,
+                voiceNote = if (rider == null) "Escolha a pessoa na gaveta. O treino fica com ela." else "",
+            )
+        }
+    }
+
+    fun updateTranscript(text: String) {
+        _state.update { it.copy(voiceTranscript = text) }
+    }
+
+    fun noteVoice(message: String) {
+        _state.update { it.copy(voiceNote = message, voiceListening = false) }
+    }
+
+    fun saveOpenAiKey(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        store.saveOpenAiKey(clean)
+        _state.update { it.copy(openAiReady = true) }
+    }
+
+    fun clearOpenAiKey() {
+        store.clearOpenAiKey()
+        _state.update { it.copy(openAiReady = false) }
+    }
+
+    fun beginListening() {
+        val app = getApplication<Application>()
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            noteVoice("Permita o microfone para falar o treino.")
+            return
+        }
+        _state.update { it.copy(voiceListening = true, voiceNote = "Ouvindo… fale o treino.") }
+        voice.start(
+            onPartial = { text -> _state.update { it.copy(voiceTranscript = text) } },
+            onFinal = { text ->
+                _state.update {
+                    it.copy(
+                        voiceTranscript = text.ifBlank { it.voiceTranscript },
+                        voiceListening = false,
+                        voiceNote = "Texto pronto. Toque em Enviar.",
+                    )
+                }
+            },
+            onError = { message ->
+                if (_state.value.voiceListening) noteVoice(message)
+            },
+        )
+    }
+
+    fun stopListening() {
+        voice.stop()
+        _state.update { it.copy(voiceListening = false, voiceNote = "Texto pronto. Toque em Enviar.") }
+    }
+
+    fun leaveVoice() {
+        voice.release()
+        if (_state.value.voiceListening) {
+            _state.update { it.copy(voiceListening = false) }
+        }
+    }
+
+    fun resetCoachTalk() {
+        coachJob?.cancel()
+        voice.release()
+        _state.update {
+            it.copy(
+                coachExchanges = emptyList(),
+                coachProposals = emptyList(),
+                voiceTranscript = "",
+                voiceNote = "",
+                voiceBusy = false,
+                voiceListening = false,
+            )
+        }
+    }
+
+    fun reviewCoachProposal(index: Int) {
+        val workout = _state.value.coachProposals.getOrNull(index) ?: return
+        _state.update {
+            it.copy(
+                screen = AppScreen.EDITOR,
+                draft = workout,
+                status = "Revise os blocos e toque em Salvar treino.",
+            )
+        }
+    }
+
+    fun saveCoachProposal(index: Int) {
+        val workout = _state.value.coachProposals.getOrNull(index) ?: return
+        val others = _state.value.workouts.filterNot { it.id == workout.id }
+        saveList(others + workout)
+        noteVoice("Guardei ${workout.name}.")
+    }
+
+    fun saveAllCoachProposals() {
+        val proposals = _state.value.coachProposals
+        if (proposals.isEmpty()) return
+        val ids = proposals.map { it.id }.toSet()
+        saveList(_state.value.workouts.filterNot { it.id in ids } + proposals)
+        _state.update {
+            it.copy(
+                screen = AppScreen.TREINOS,
+                voiceBusy = false,
+                status = "Guardei ${proposals.size} treinos.",
+            )
+        }
+    }
+
+    fun askCoach() {
+        val current = _state.value
+        val rider = current.riders.firstOrNull { it.id == current.riderId }
+        if (rider == null) {
+            noteVoice("Escolha a pessoa na gaveta. O treino fica com ela.")
+            return
+        }
+        val intention = current.voiceTranscript.trim()
+        if (intention.isEmpty()) {
+            noteVoice("Fale ou escreva o que você quer.")
+            return
+        }
+        val key = store.openAiKey()
+        if (key == null) {
+            noteVoice("Abra Configurações na gaveta e guarde a chave da OpenAI.")
+            return
+        }
+        if (current.voiceBusy) return
+        val history = current.coachExchanges
+        _state.update { it.copy(voiceBusy = true, voiceTranscript = "", voiceNote = "A OpenAI está respondendo…") }
+        coachJob?.cancel()
+        coachJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val body = coachRequestJson(rider, Year.now().value, history, intention)
+                    val reply = openAiCoachReply(key, body)
+                    intention to parseCoachReply(reply)
+                }
+            }
+            if (!isActive) return@launch
+            result.fold(
+                onSuccess = { (said, turn) ->
+                    val shown = if (turn.ready) {
+                        val intro = turn.reply.ifBlank { "Montei ${turn.workouts.size} treinos." }
+                        intro
+                    } else {
+                        turn.reply
+                    }
+                    val exchange = CoachExchange(
+                        personSaid = said,
+                        assistantRaw = coachMemoryRaw(turn),
+                        assistantShown = shown,
+                    )
+                    _state.update {
+                        it.copy(
+                            voiceBusy = false,
+                            voiceNote = "",
+                            coachExchanges = it.coachExchanges + exchange,
+                            coachProposals = if (turn.ready) turn.workouts else emptyList(),
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _state.update {
+                        it.copy(
+                            voiceBusy = false,
+                            voiceTranscript = intention,
+                            voiceNote = error.message ?: "Não consegui montar o treino.",
+                        )
+                    }
+                },
+            )
+        }
     }
 
     private fun show(message: String) {

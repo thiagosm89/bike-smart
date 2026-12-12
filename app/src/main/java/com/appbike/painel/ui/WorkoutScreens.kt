@@ -49,12 +49,17 @@ fun WorkoutListScreen(state: DashState, viewModel: BikeViewModel) {
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val person = state.riders.firstOrNull { it.id == state.riderId }
         AppMenu(state, viewModel) {
-            ScreenTitle("Treinos", "Cada bloco manda um peso para a bike e segura pelo tempo escolhido.") {
+            ScreenTitle(
+                if (person == null) "Treinos" else "Treinos de ${person.name}",
+                "Cada bloco manda um peso para a bike e segura pelo tempo escolhido.",
+            ) {
                 viewModel.goPainel()
             }
         }
         PrimaryButton(Modifier.fillMaxWidth(), "Novo treino") { viewModel.newWorkout() }
+        TonalButton("Falar treino", Modifier.fillMaxWidth()) { viewModel.openVoice() }
         state.workouts.forEach { workout ->
             val selected = workout.id == state.selectedWorkoutId
             CardBlock {
@@ -65,6 +70,9 @@ fun WorkoutListScreen(state: DashState, viewModel: BikeViewModel) {
                     fontSize = 12.sp,
                 )
                 Text(workout.name, color = BikeColors.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                if (workout.importance.isNotBlank()) {
+                    Text(workout.importance, color = BikeColors.muted, fontSize = 14.sp, maxLines = 3)
+                }
                 Text(
                     "${workout.steps.size} blocos · ${formatClock(workout.totalSec * 1000L)}",
                     color = BikeColors.muted,
@@ -90,10 +98,15 @@ fun WorkoutListScreen(state: DashState, viewModel: BikeViewModel) {
                 }
             }
         }
+        val owner = state.riders.firstOrNull { it.id == state.riderId }?.name
         CardBlock {
             Text("RESTAURAR EXEMPLOS", color = BikeColors.danger, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             Text(
-                "Apaga os treinos que você criou e as alterações feitas nos exemplos. A lista volta a ter só Intervalado 6 tiros, Subidas, Pirâmide e Ritmo constante.",
+                if (owner == null) {
+                    "Apaga os treinos desta lista e as alterações feitas nos exemplos. A lista volta a ter só Intervalado 6 tiros, Subidas, Pirâmide e Ritmo constante."
+                } else {
+                    "Apaga os treinos de $owner e as alterações feitas nos exemplos. A lista de $owner volta a ter só Intervalado 6 tiros, Subidas, Pirâmide e Ritmo constante. As outras pessoas não mudam."
+                },
                 color = BikeColors.text,
             )
             Button(
@@ -128,8 +141,13 @@ fun WorkoutListScreen(state: DashState, viewModel: BikeViewModel) {
             onDismissRequest = { confirmRestore = false },
             title = { Text("Apagar os treinos personalizados?") },
             text = {
+                val ownerName = state.riders.firstOrNull { it.id == state.riderId }?.name
                 Text(
-                    "Os treinos criados por você e as mudanças nos exemplos serão perdidos. Ficam só os quatro exemplos originais. A bike não é alterada.",
+                    if (ownerName == null) {
+                        "Os treinos criados nesta lista e as mudanças nos exemplos serão perdidos. Ficam só os quatro exemplos originais. A bike não é alterada."
+                    } else {
+                        "Os treinos criados por $ownerName e as mudanças nos exemplos serão perdidos. Ficam só os quatro exemplos originais de $ownerName. A bike não é alterada."
+                    },
                 )
             },
             confirmButton = {
@@ -176,6 +194,18 @@ fun WorkoutEditorScreen(state: DashState, viewModel: BikeViewModel) {
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             shape = RoundedCornerShape(16.dp),
         )
+        if (draft.importance.isNotBlank()) {
+            CardBlock {
+                Text("POR QUE ESTE TREINO", color = BikeColors.lime, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(draft.importance, color = BikeColors.text)
+            }
+        }
+        if (draft.basis.isNotBlank()) {
+            CardBlock {
+                Text("EMBASAMENTO", color = BikeColors.amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(draft.basis, color = BikeColors.text)
+            }
+        }
         draft.steps.forEachIndexed { index, step ->
             StepEditor(
                 index = index,

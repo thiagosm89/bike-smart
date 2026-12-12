@@ -19,7 +19,8 @@ import com.appbike.painel.ui.theme.BikeColors
 
 @Composable
 fun WorkoutRideScreen(state: DashState, viewModel: BikeViewModel) {
-    val workout = state.workouts.firstOrNull { it.id == (state.active?.workoutId ?: state.selectedWorkoutId) }
+    val workout = state.ridePlan?.takeIf { it.id == state.active?.workoutId }
+        ?: state.workouts.firstOrNull { it.id == (state.active?.workoutId ?: state.selectedWorkoutId) }
     val active = state.active
     Column(
         Modifier

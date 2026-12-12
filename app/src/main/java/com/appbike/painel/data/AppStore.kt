@@ -11,26 +11,77 @@ import org.json.JSONObject
 
 class AppStore(context: Context) {
     private val prefs = context.getSharedPreferences("smart13k", Context.MODE_PRIVATE)
+    private var libraryCache: WorkoutLibrary? = null
 
-    fun loadWorkouts(): List<Workout> {
-        val raw = prefs.getString(KEY_WORKOUTS, null) ?: return defaultWorkouts().also(::saveWorkouts)
-        return try {
-            val parsed = parseWorkouts(raw)
-            parsed.ifEmpty { defaultWorkouts().also(::saveWorkouts) }
+    fun workoutsOf(riderId: String?): List<Workout> {
+        val key = riderId.orEmpty()
+        val plan = library(key).people[key]
+        if (plan == null || plan.items.isEmpty()) {
+            val seeded = RiderPlan(null, defaultWorkouts())
+            replacePlan(key, seeded)
+            return seeded.items
+        }
+        return plan.items
+    }
+
+    fun selectedOf(riderId: String?): String? = library(riderId.orEmpty()).people[riderId.orEmpty()]?.selectedId
+
+    fun saveSelected(riderId: String?, id: String?) {
+        val key = riderId.orEmpty()
+        val plan = library(key).people[key] ?: return
+        val selected = id?.takeIf { value -> value.isNotBlank() && plan.items.any { it.id == value } }
+        replacePlan(key, plan.copy(selectedId = selected))
+    }
+
+    fun saveWorkouts(riderId: String?, workouts: List<Workout>) {
+        val key = riderId.orEmpty()
+        val previous = library(key).people[key]?.selectedId
+        val selected = previous?.takeIf { id -> workouts.any { it.id == id } }
+        replacePlan(key, RiderPlan(selected, workouts))
+    }
+
+    fun dropWorkouts(riderId: String) {
+        val current = library(riderId)
+        libraryCache = WorkoutLibrary(current.people - riderId)
+        persistLibrary()
+    }
+
+    fun openAiKey(): String? = prefs.getString(KEY_OPENAI, null)?.takeIf { it.isNotBlank() }
+
+    fun hasOpenAiKey(): Boolean = openAiKey() != null
+
+    fun saveOpenAiKey(key: String?) {
+        val clean = key?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        prefs.edit().putString(KEY_OPENAI, clean).apply()
+    }
+
+    fun clearOpenAiKey() {
+        prefs.edit().remove(KEY_OPENAI).apply()
+    }
+
+    private fun library(ownerId: String): WorkoutLibrary {
+        libraryCache?.let { return it }
+        val raw = prefs.getString(KEY_WORKOUTS, null)
+        val parsed = try {
+            parseWorkoutLibrary(raw, prefs.getString(KEY_SELECTED, null), ownerId)
         } catch (_: Exception) {
-            defaultWorkouts()
+            WorkoutLibrary(emptyMap())
         }
+        libraryCache = parsed
+        if (raw == null || !raw.trimStart().startsWith("{")) persistLibrary()
+        return parsed
     }
 
-    fun saveWorkouts(workouts: List<Workout>) {
-        prefs.edit().putString(KEY_WORKOUTS, serializeWorkouts(workouts)).apply()
+    private fun replacePlan(key: String, plan: RiderPlan) {
+        val current = library(key)
+        libraryCache = WorkoutLibrary(current.people + (key to plan))
+        persistLibrary()
     }
 
-    var selectedWorkoutId: String?
-        get() = prefs.getString(KEY_SELECTED, null)
-        set(value) {
-            prefs.edit().putString(KEY_SELECTED, value).apply()
-        }
+    private fun persistLibrary() {
+        val library = libraryCache ?: return
+        prefs.edit().putString(KEY_WORKOUTS, serializeWorkoutLibrary(library)).apply()
+    }
 
     var lastAddress: String?
         get() = prefs.getString(KEY_ADDRESS, null)
@@ -133,6 +184,7 @@ class AppStore(context: Context) {
         private const val KEY_RIDERS = "riders"
         private const val KEY_RIDER = "rider"
         private const val KEY_HISTORY = "history"
+        private const val KEY_OPENAI = "openai"
     }
 }
 
@@ -153,6 +205,8 @@ internal fun serializeWorkouts(workouts: List<Workout>): String {
             JSONObject()
                 .put("id", workout.id)
                 .put("name", workout.name)
+                .put("importance", workout.importance)
+                .put("basis", workout.basis)
                 .put("steps", steps),
         )
     }
@@ -183,6 +237,8 @@ internal fun parseWorkouts(raw: String): List<Workout> {
                     id = obj.getString("id"),
                     name = obj.getString("name"),
                     steps = steps,
+                    importance = obj.optString("importance", ""),
+                    basis = obj.optString("basis", ""),
                 ),
             )
         }

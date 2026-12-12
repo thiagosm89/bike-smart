@@ -42,9 +42,28 @@ Comportamento:
 
 ## Editor de treinos
 
-Um treino é uma lista de blocos: nome, duração e nível. **Novo treino** fica no topo da lista e abre o editor vazio.
+Um treino é uma lista de blocos: nome, duração e nível. A lista é da pessoa selecionada. Trocar de pessoa na gaveta troca a lista e o treino escolhido. Quem ainda não tem lista recebe os quatro exemplos. A lista antiga, de antes dessa separação, fica com a pessoa que estava selecionada na hora da atualização.
 
-**Restaurar exemplos** fica no fim, em destaque vermelho, e explica que os treinos criados e as alterações nos exemplos serão apagados. Só substitui a lista pelos quatro originais (Intervalado 6 tiros, Subidas, Pirâmide, Ritmo constante) depois da confirmação **Apagar e restaurar**. Cancelar não muda nada. Se o treino em andamento era personalizado e some da lista, o app encerra esse treino e manda stop para a bike. Escolher um treino abre a tela de barras, sem iniciar a bike.
+**Novo treino** fica no topo da lista e abre o editor vazio. **Falar treino** abre a tela de voz.
+
+**Restaurar exemplos** fica no fim, em destaque vermelho, e explica que os treinos daquela pessoa e as alterações nos exemplos dela serão apagados. As outras pessoas não mudam. Só substitui a lista dela pelos quatro originais (Intervalado 6 tiros, Subidas, Pirâmide, Ritmo constante) depois da confirmação **Apagar e restaurar**. Cancelar não muda nada. Se o treino em andamento era personalizado e some da lista, o app encerra esse treino e manda stop para a bike. Escolher um treino abre a tela de barras, sem iniciar a bike.
+
+## Falar treino
+
+A pessoa fala com a OpenAI (`gpt-6.3-astra`) para montar treinos. O reconhecimento de voz (pt-BR) transcreve no próprio aparelho. Só o texto segue para a OpenAI. O áudio não é enviado.
+
+Cada pedido manda o perfil da pessoa selecionada (nome, sexo, idade, peso, altura, meta e a diferença até a meta) e a conversa já acontecida nesta montagem. A OpenAI não deve perguntar de novo o que o perfil ou a conversa já responderam. Se o objetivo ainda não estiver claro, ela devolve uma pergunta e nenhum treino. Quando der para decidir, devolve um treino, ou mais de um (até 4) se isso cumprir melhor o objetivo.
+
+Cada treino vem com o nome, os blocos (duração e peso de 1 a 32), o texto **Por que este treino** e o texto **Embasamento**. Treino sem esses dois textos é descartado.
+
+Comportamento:
+
+- A tela mostra de quem é a conversa. Sem pessoa selecionada, pede para escolher na gaveta e não chama a OpenAI.
+- **Falar** pede o microfone e preenche o campo da fala atual. **Parar** encerra a escuta. O texto pode ser corrigido antes de **Enviar**.
+- A conversa fica na memória enquanto o app está aberto. Trocar de pessoa, apagar a pessoa da conversa ou **Nova conversa** zera essa memória. Voltar da tela não zera. A memória não é gravada no tablet.
+- A chave da OpenAI fica em **Configurações**. Sem chave, **Enviar** não chama a rede e pede para abrir **Configurações** na gaveta.
+- **Revisar** abre o editor com aquele treino, ainda sem gravar. **Guardar** grava um treino na lista da pessoa. **Guardar todos** grava a leva e abre a lista. O editor e a lista mostram a importância quando ela existe.
+- Voltar nessa tela cancela o pedido em andamento. A bike não recebe carga nem start.
 
 ## Pessoas
 
@@ -53,8 +72,8 @@ Campos: nome, sexo, ano de nascimento, peso atual (kg), altura (cm), peso deseja
 Comportamento:
 
 - **Nova pessoa** e **Editar** abrem um modal. A lista não contém o formulário. Cancelar ou toque fora fecha sem gravar.
-- Apagar remove a pessoa e o histórico dela neste tablet.
-- Trocar de pessoa é na gaveta lateral, na lista sob “Pessoa”. A pessoa marcada vale para as calorias e para o histórico.
+- Apagar remove a pessoa, o histórico dela e os treinos dela neste tablet.
+- Trocar de pessoa é na gaveta lateral, na lista sob “Pessoa”. A pessoa marcada vale para as calorias, o histórico e a lista de treinos.
 - Sem pessoa selecionada, a sessão longa mostra que é preciso cadastrar alguém para guardar o treino. As calorias ainda contam pela potência.
 
 ## Histórico
@@ -81,9 +100,18 @@ Cinco faixas de treino já vêm na lista (Kevin MacLeod, CC BY 4.0). O card most
 
 Na conexão, a demonstração simula cadência, velocidade e potência sem Bluetooth. Start e stop locais acontecem; comandos FTMS não são enviados.
 
+## Configurações
+
+Item **Configurações** na gaveta, depois de Conectar (ou Bike). Voltar leva ao painel, como Pessoas e Histórico.
+
+A pessoa cola a chave no campo **Chave da OpenAI**. O campo começa vazio: a chave já gravada não volta para a tela. O app mostra que a chave fica só neste tablet.
+
+- **Guardar chave** grava o texto do campo nas preferências deste tablet. Com o campo vazio, a chave que já existe permanece.
+- **Apagar chave** aparece quando já há chave e remove essa chave do tablet.
+
 ## Gaveta
 
-O ícone de menu abre um painel pela esquerda, por cima do conteúdo, com escurecimento do resto. Um toque fora fecha. Itens: Livre, Treino, Pessoas, Histórico, Desempenho, Conectar (ou Bike, se já estiver pronta) e a lista de pessoas. O voltar do sistema fecha a gaveta antes de sair da tela.
+O ícone de menu abre um painel pela esquerda, por cima do conteúdo, com escurecimento do resto. Um toque fora fecha. Itens: Livre, Treino, Pessoas, Histórico, Desempenho, Conectar (ou Bike, se já estiver pronta), Configurações e a lista de pessoas. O voltar do sistema fecha a gaveta antes de sair da tela.
 
 ## O que não fazer
 
@@ -91,3 +119,4 @@ O ícone de menu abre um painel pela esquerda, por cima do conteúdo, com escure
 - Não marcar um nível como enviado (`lastSentLevel`) antes de o start concluir, se esse nível ainda precisa ser aplicado.
 - Não embutir música comercial. Faixa nova embutida precisa de licença que permita redistribuir no APK e de crédito na tela.
 - Não gravar histórico na nuvem. O armazenamento deste app é o tablet.
+- Não misturar a lista de treinos de duas pessoas. Não mandar o áudio para a OpenAI: só o texto transcrito. Não escrever a chave da OpenAI em log.

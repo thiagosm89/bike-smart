@@ -21,13 +21,14 @@ MainActivity
 |---|---|
 | `ui` | Telas, tema, formatação pt-BR, gráfico de barras. `AppScreen` decide a rota. |
 | `ble` | Scan, GATT, fila de escrita, notify de Indoor Bike Data e Fitness Machine Status. |
-| `ftms` | UUIDs, opcodes, parse, faixa de resistência, treinos, presets, calorias. |
-| `data` | JSON em preferências: treinos, pessoas, histórico, faixas, último aparelho. |
-| `audio` | `MediaPlayer` com foco de áudio e as cinco faixas embutidas em `res/raw`. |
+| `ftms` | UUIDs, opcodes, parse, faixa de resistência, treinos, presets, calorias, texto do pedido à OpenAI (`WorkoutCoach`). |
+| `data` | JSON em preferências: treinos por pessoa, pessoas, histórico, faixas, último aparelho, chave da OpenAI. |
+| `net` | POST `https://api.openai.com/v1/chat/completions` com o modelo `gpt-6.3-astra`. Não guarda o áudio. |
+| `audio` | `MediaPlayer` com foco de áudio, as cinco faixas embutidas em `res/raw`, e `VoiceCapture` (reconhecimento pt-BR). |
 
 ## Estado
 
-`DashState` guarda tela, link, métricas, treino ativo, pessoa selecionada, histórico, calorias da sessão e playlist. A UI só lê esse estado e chama funções do view model.
+`DashState` guarda tela, link, métricas, treino ativo, pessoa selecionada, histórico, calorias da sessão, playlist, `openAiReady` (se há chave) e a conversa da montagem (`coachExchanges`, `coachProposals`). Essa conversa vive só na sessão do app: sai ao trocar de pessoa ou em **Nova conversa**, e não vai para as preferências. O texto da chave não entra nesse estado. A UI só lê esse estado e chama funções do view model.
 
 Navegação (`AppScreen`):
 
@@ -35,12 +36,13 @@ Navegação (`AppScreen`):
 |---|---|
 | `PAINEL` | Treino livre. É a raiz do botão voltar. |
 | `TREINO_RIDE` | Treino em barras. |
-| `TREINOS` / `EDITOR` | Lista e editor de blocos. |
+| `TREINOS` / `EDITOR` / `VOZ` | Lista, editor de blocos e fala que pede o treino. |
 | `CONEXAO` | Busca e detalhes do protocolo. |
 | `PESSOAS` / `HISTORICO` | Cadastro e histórico local. Um registro sai pelo botão Tirar. |
 | `DESEMPENHO` | Barras diárias, semanais e mensais. A conta está em `data/Performance.kt`. |
+| `CONFIG` | Configurações. O campo da chave da OpenAI fica nesta tela. |
 
-A gaveta é um `ModalNavigationDrawer` em `BikeApp`. O ícone em `AppMenu` só abre `LocalMenuDrawer`. O painel em `SideMenu` fica por cima do conteúdo.
+A gaveta é um `ModalNavigationDrawer` em `BikeApp`. O ícone em `AppMenu` só abre `LocalMenuDrawer`. O painel em `SideMenu` fica por cima do conteúdo e lista Livre, Treino, Pessoas, Histórico, Desempenho, Conectar ou Bike, Configurações e as pessoas.
 
 ## Bluetooth
 
@@ -71,7 +73,11 @@ Calorias em `ftms/Calories.kt`: com peso, equação ACSM de ergômetro de pernas
 
 ## Persistência
 
-`AppStore`, arquivo de preferências `smart13k`. Chaves: `workouts`, `selected`, `address`, `name`, `auto`, `format`, `tracks`, `riders`, `rider`, `history`. A lista de músicas só é semeada com as faixas embutidas quando a chave `tracks` ainda não existe. Apagar a lista depois não a recria.
+`AppStore`, arquivo de preferências `smart13k`. Chaves: `workouts`, `selected`, `address`, `name`, `auto`, `format`, `tracks`, `riders`, `rider`, `history`, `openai`. A lista de músicas só é semeada com as faixas embutidas quando a chave `tracks` ainda não existe. Apagar a lista depois não a recria.
+
+`workouts` é um objeto `people`: cada id de pessoa tem `items` e `selected`. Uma lista antiga em array é atribuída à pessoa selecionada na primeira abertura e regravada nesse objeto. `selected` antigo só entra nessa migração. Cada treino pode trazer `importance` e `basis`; treino antigo sem esses campos continua válido. A chave `openai` é a chave da API, só no tablet.
+
+O pedido à OpenAI manda o perfil e as falas anteriores da montagem. A resposta é JSON com `ready`, `reply` e `workouts`. `ready` falso é uma pergunta. `ready` verdadeiro traz de 1 a 4 treinos, cada um com importância e embasamento. **Configurações** grava com **Guardar chave** e remove com **Apagar chave**. **Guardar chave** com campo vazio não altera o valor.
 
 ## Música
 

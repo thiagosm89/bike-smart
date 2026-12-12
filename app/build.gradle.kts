@@ -57,4 +57,16 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+}
+
+afterEvaluate {
+    tasks.withType<Test>().configureEach {
+        val configName = "${name.removePrefix("test").replaceFirstChar { it.lowercase() }}RuntimeClasspath"
+        val config = configurations.findByName(configName) ?: return@configureEach
+        val jsonJars = config.files.filter { it.name.startsWith("json-") }
+        if (jsonJars.isNotEmpty()) {
+            classpath = files(jsonJars, classpath)
+        }
+    }
 }

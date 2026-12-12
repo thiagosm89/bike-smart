@@ -27,6 +27,7 @@ Toda mudança de funcionalidade ou de comportamento visível atualiza a document
 | Bluetooth, start/stop, carga | `ble/FtmsClient.kt`, `ftms/FtmsProtocol.kt` |
 | Parse de pacote ou fórmula | `ftms/` e o teste ao lado em `src/test` |
 | O que fica no tablet | `data/AppStore.kt`, `data/Rider.kt` |
+| Treinos por pessoa, voz, OpenAI | `data/RiderWorkouts.kt`, `ftms/WorkoutCoach.kt`, `ui/VoiceWorkoutScreen.kt`, `ui/SettingsScreen.kt` |
 | Música | `audio/PlaylistPlayer.kt`, `audio/BundledMusic.kt` |
 
 ## Verificação

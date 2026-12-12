@@ -88,6 +88,7 @@ internal fun SideMenu(state: DashState, viewModel: BikeViewModel) {
             if (state.link == LinkState.READY) "Bike" else "Conectar",
             state.screen == AppScreen.CONEXAO,
         ) { choose(viewModel::openConnection) }
+        MenuEntry("Configurações", state.screen == AppScreen.CONFIG) { choose(viewModel::openSettings) }
         Text("Pessoa", color = BikeColors.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
         if (state.riders.isEmpty()) {
             Text("Nenhuma pessoa selecionada", color = BikeColors.amber, fontSize = 14.sp)

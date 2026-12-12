@@ -364,9 +364,10 @@ private fun RoundAction(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun PrimaryButton(modifier: Modifier = Modifier, text: String, onClick: () -> Unit) {
+internal fun PrimaryButton(modifier: Modifier = Modifier, text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Button(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier.height(56.dp),
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(containerColor = BikeColors.lime, contentColor = BikeColors.ink),
@@ -376,10 +377,10 @@ internal fun PrimaryButton(modifier: Modifier = Modifier, text: String, onClick:
 }
 
 @Composable
-internal fun TonalButton(text: String, onClick: () -> Unit) {
+internal fun TonalButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Button(
         onClick = onClick,
-        modifier = Modifier.height(56.dp),
+        modifier = modifier.height(56.dp),
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(containerColor = BikeColors.card2, contentColor = BikeColors.text),
     ) {

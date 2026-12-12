@@ -13,6 +13,8 @@ data class Workout(
     val id: String,
     val name: String,
     val steps: List<WorkoutStep>,
+    val importance: String = "",
+    val basis: String = "",
 ) {
     val totalSec: Int get() = steps.sumOf { it.durationSec.coerceAtLeast(0) }
 }
