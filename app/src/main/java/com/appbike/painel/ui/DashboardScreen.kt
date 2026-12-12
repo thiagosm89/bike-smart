@@ -98,7 +98,7 @@ fun DashboardScreen(state: DashState, viewModel: BikeViewModel) {
 
 @Composable
 private fun Header(state: DashState, viewModel: BikeViewModel) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    AppMenu(state, viewModel) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 Modifier
@@ -115,7 +115,6 @@ private fun Header(state: DashState, viewModel: BikeViewModel) {
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        AppMenu(state, viewModel)
     }
 }
 
@@ -159,7 +158,7 @@ private fun Metrics(state: DashState) {
         MetricCard(
             modifier = Modifier.weight(1f),
             label = "Calorias",
-            value = formatNumber(state.caloriesKcal, 0),
+            value = formatNumber(state.caloriesKcal, 1),
             unit = "kcal",
             accent = BikeColors.amber,
         )

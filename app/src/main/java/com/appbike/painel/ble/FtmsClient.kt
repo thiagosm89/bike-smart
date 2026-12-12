@@ -22,6 +22,9 @@ import com.appbike.painel.ftms.IndoorBikeSample
 import com.appbike.painel.ftms.OP_REQUEST_CONTROL
 import com.appbike.painel.ftms.OP_SET_RESISTANCE
 import com.appbike.painel.ftms.OP_START
+import com.appbike.painel.ftms.OP_STOP
+import com.appbike.painel.ftms.STOP_PARAM_PAUSE
+import com.appbike.painel.ftms.STOP_PARAM_STOP
 import com.appbike.painel.ftms.RESULT_CONTROL_NOT_PERMITTED
 import com.appbike.painel.ftms.RESULT_INVALID
 import com.appbike.painel.ftms.RESULT_NOT_SUPPORTED
@@ -252,7 +255,7 @@ class FtmsClient(
         failedLevel = null
     }
 
-    /** Manda o opcode de início da sessão FTMS, para a bike aceitar carga e pedal. */
+    /** Inicia a sessão no painel da bike. Só deve ser chamado pelo botão de iniciar. */
     fun startMachine() {
         queue.trySend {
             if (controlChar == null) return@trySend
@@ -262,6 +265,34 @@ class FtmsClient(
                 controlReady = true
                 listener.onControl(true, "Bike iniciada. Pode pedalar.", formatInUse)
             }
+            delay(400)
+            lastSentLevel = null
+            failedLevel = null
+            postFlush()
+        }
+    }
+
+    /** Encerra a sessão no painel da bike. */
+    fun stopMachine() {
+        queue.trySend {
+            if (controlChar == null) return@trySend
+            writeControl(byteArrayOf(OP_REQUEST_CONTROL.toByte()), OP_REQUEST_CONTROL)
+            val stopped = writeControl(
+                byteArrayOf(OP_STOP.toByte(), STOP_PARAM_STOP.toByte()),
+                OP_STOP,
+            )
+            if (stopped == RESULT_SUCCESS) {
+                listener.onControl(controlReady, "Bike parada.", formatInUse)
+            }
+        }
+    }
+
+    /** Pausa a sessão no painel da bike. */
+    fun pauseMachine() {
+        queue.trySend {
+            if (controlChar == null) return@trySend
+            writeControl(byteArrayOf(OP_REQUEST_CONTROL.toByte()), OP_REQUEST_CONTROL)
+            writeControl(byteArrayOf(OP_STOP.toByte(), STOP_PARAM_PAUSE.toByte()), OP_STOP)
         }
     }
 
@@ -459,12 +490,10 @@ class FtmsClient(
         var detail = "Conectada. Recebendo velocidade e carga."
         if (control != null) {
             val granted = writeControl(byteArrayOf(OP_REQUEST_CONTROL.toByte()), OP_REQUEST_CONTROL)
-            val started = writeControl(byteArrayOf(OP_START.toByte()), OP_START)
             detail = when {
-                granted == RESULT_SUCCESS -> "Controle da carga assumido. A bike obedece o treino."
+                granted == RESULT_SUCCESS -> "Conectada. A bike inicia quando você tocar em iniciar."
                 granted == RESULT_CONTROL_NOT_PERMITTED -> "Outro app está no controle da bike. Feche Zwift, Kinomap ou similar."
-                started == RESULT_SUCCESS -> "Sessão iniciada na bike."
-                else -> "Conectada. Se o peso não mudar, teste o formato em Detalhes."
+                else -> "Conectada. Recebendo velocidade e carga."
             }
         } else {
             detail = "A bike envia dados, mas não oferece controle de carga."

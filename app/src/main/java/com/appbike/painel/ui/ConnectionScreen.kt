@@ -38,7 +38,9 @@ fun ConnectionScreen(state: DashState, viewModel: BikeViewModel) {
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ScreenTitle("Conectar a bike", state.status) { viewModel.goPainel() }
+        AppMenu(state, viewModel) {
+            ScreenTitle("Conectar a bike", state.status) { viewModel.goPainel() }
+        }
         CardBlock {
             Text(
                 "A Smart Advanced 13K fala Bluetooth FTMS. Ela manda velocidade, cadência e o peso da marcha, e recebe o nível de volta.",

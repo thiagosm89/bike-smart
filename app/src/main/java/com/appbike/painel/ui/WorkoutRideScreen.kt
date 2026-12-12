@@ -28,8 +28,9 @@ fun WorkoutRideScreen(state: DashState, viewModel: BikeViewModel) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Treino em barras", color = BikeColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-        AppMenu(state, viewModel)
+        AppMenu(state, viewModel) {
+            Text("Treino em barras", color = BikeColors.text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+        }
         if (workout != null && workout.steps.isNotEmpty()) {
             WorkoutProfileChart(
                 workout = workout,
@@ -49,7 +50,7 @@ fun WorkoutRideScreen(state: DashState, viewModel: BikeViewModel) {
             QuietStat(Modifier.weight(1f), "Velocidade", "${formatNumber(state.speedKmh)} km/h")
             QuietStat(Modifier.weight(1f), "Cadência", "${formatNumber(state.cadenceRpm, 0)} rpm")
             QuietStat(Modifier.weight(1f), "Potência", "${formatInt(state.powerW)} W")
-            QuietStat(Modifier.weight(1f), "Calorias", "${formatNumber(state.caloriesKcal, 0)} kcal")
+            QuietStat(Modifier.weight(1f), "Calorias", "${formatNumber(state.caloriesKcal, 1)} kcal")
         }
         WorkoutControls(state, viewModel)
         GearNudge(state, viewModel)

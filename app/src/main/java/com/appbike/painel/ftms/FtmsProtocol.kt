@@ -26,6 +26,9 @@ object FtmsUuid {
 const val OP_REQUEST_CONTROL = 0x00
 const val OP_SET_RESISTANCE = 0x04
 const val OP_START = 0x07
+const val OP_STOP = 0x08
+const val STOP_PARAM_STOP = 0x01
+const val STOP_PARAM_PAUSE = 0x02
 const val OP_RESPONSE = 0x80
 const val STATUS_TARGET_RESISTANCE_CHANGED = 0x07
 

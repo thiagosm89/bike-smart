@@ -1,0 +1,14 @@
+---
+description: Atualizar a documentação quando uma funcionalidade ou comportamento mudar
+alwaysApply: true
+---
+
+# Documentação acompanha o comportamento
+
+Antes de fechar uma alteração de funcionalidade, protocolo, navegação ou persistência, atualize os Markdown do repositório no mesmo trabalho.
+
+- Comportamento de tela, bike ou sessão: `docs/funcionalidades.md`, na seção da função. Escreva o que a pessoa faz e o que o app envia.
+- Módulo, fila BLE, formato salvo ou ordem de comandos: `docs/arquitetura.md`.
+- Função nova: nova seção em `docs/funcionalidades.md` e uma linha no mapa de `docs/arquitetura.md`.
+
+Não descreva comportamento que o código ainda não faz. Nomes de botão e opcode ficam iguais aos do código. O índice para agentes é `AGENTS.md`.

@@ -43,7 +43,7 @@ import java.time.Year
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-enum class AppScreen { PAINEL, TREINO_RIDE, TREINOS, EDITOR, CONEXAO, PESSOAS, HISTORICO }
+enum class AppScreen { PAINEL, TREINO_RIDE, TREINOS, EDITOR, CONEXAO, PESSOAS, HISTORICO, DESEMPENHO }
 
 enum class UiEvent { RequestPermissions, RequestEnableBluetooth }
 
@@ -268,6 +268,17 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         _state.update { it.copy(screen = AppScreen.HISTORICO) }
     }
 
+    fun openPerformance() {
+        client.stopScan()
+        _state.update { it.copy(screen = AppScreen.DESEMPENHO) }
+    }
+
+    fun deleteRide(id: String) {
+        val history = _state.value.history.filterNot { it.id == id }
+        store.saveHistory(history)
+        _state.update { it.copy(history = history) }
+    }
+
     fun selectRider(id: String) {
         store.selectedRiderId = id
         _state.update { it.copy(riderId = id) }
@@ -310,6 +321,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
             appliedStep = -1
             nudgedStep = -1
             player.pause()
+            if (!_state.value.demo) client.stopMachine()
             _state.update { it.copy(active = null) }
         }
         openSession("Livre")
@@ -332,6 +344,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         } else {
             closeSession()
             player.pause()
+            if (!_state.value.demo) client.stopMachine()
         }
     }
 
@@ -399,9 +412,9 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         engine = WorkoutEngine(workout).also { it.start() }
         appliedStep = -1
         nudgedStep = -1
+        if (!_state.value.demo) client.startMachine()
         publishActive(sendLevel = true)
         if (_state.value.tracks.isNotEmpty()) player.play()
-        if (!_state.value.demo) client.startMachine()
         _state.update {
             it.copy(
                 screen = AppScreen.TREINO_RIDE,
@@ -417,16 +430,19 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
             active.pause()
             player.pause()
             sessionRunning = false
+            if (!_state.value.demo) client.pauseMachine()
         } else {
             active.resume()
             sessionRunning = sessionOpen
             if (_state.value.tracks.isNotEmpty()) player.play()
+            if (!_state.value.demo) client.startMachine()
         }
         publishActive(sendLevel = false)
     }
 
     fun stopWorkout() {
         closeSession()
+        if (!_state.value.demo) client.stopMachine()
         engine = null
         appliedStep = -1
         nudgedStep = -1
@@ -536,9 +552,15 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     }
 
     fun restorePresets() {
-        val current = _state.value.workouts
-        val missing = defaultWorkouts().filter { preset -> current.none { it.id == preset.id } }
-        saveList(current + missing)
+        val presets = defaultWorkouts()
+        saveList(presets)
+        if (presets.none { it.id == _state.value.selectedWorkoutId }) {
+            selectWorkout(presets.first().id)
+        }
+        val running = engine?.workout?.id
+        if (running != null && presets.none { it.id == running }) {
+            stopWorkout()
+        }
     }
 
     fun updateDraftName(name: String) {
@@ -715,6 +737,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
                 player.pause()
                 publishActive(sendLevel = false)
                 closeSession()
+                if (!current.demo) client.stopMachine()
                 return
             }
             publishActive(sendLevel = active.stepIndex != appliedStep && !active.finished)
