@@ -1,5 +1,8 @@
 package com.appbike.painel.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -7,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,10 +22,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,39 +61,39 @@ fun DashboardScreen(state: DashState, viewModel: BikeViewModel) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         Header(state, viewModel)
+        val chartWorkout = state.workouts.firstOrNull { workout ->
+            workout.id == (state.active?.workoutId ?: state.selectedWorkoutId)
+        }
         BoxWithConstraints(
             Modifier
                 .weight(1f)
                 .padding(top = 12.dp),
         ) {
-            if (maxWidth >= 760.dp) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Column(
-                        Modifier
-                            .weight(1.15f)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Metrics(state)
-                    }
-                    Column(
-                        Modifier
-                            .weight(0.9f)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        RideControls(state, viewModel)
-                    }
+            val wide = maxWidth >= 760.dp
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (chartWorkout != null && chartWorkout.steps.isNotEmpty()) {
+                    WorkoutProfileChart(chartWorkout, state.active)
                 }
-            } else {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                if (wide) {
+                    Row(
+                        Modifier.height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Column(
+                            Modifier.weight(1.15f),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) { Metrics(state) }
+                        Column(
+                            Modifier.weight(0.9f),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) { RideControls(state, viewModel) }
+                    }
+                } else {
                     Metrics(state)
                     RideControls(state, viewModel)
                 }
@@ -220,16 +230,6 @@ private fun RideControls(state: DashState, viewModel: BikeViewModel) {
                 fontSize = 48.sp,
             )
             Text(if (active.finished) "tempo total" else "restante neste bloco", color = BikeColors.muted, fontSize = 13.sp)
-            val fraction = if (active.totalMs == 0L) 0f else (active.elapsedMs.toFloat() / active.totalMs).coerceIn(0f, 1f)
-            LinearProgressIndicator(
-                progress = { fraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-                color = BikeColors.lime,
-                trackColor = BikeColors.line,
-            )
             if (active.nextName != null && !active.finished) {
                 Text("Próximo: ${active.nextName} · peso ${active.nextLevel}", color = BikeColors.muted)
             }
@@ -244,6 +244,7 @@ private fun RideControls(state: DashState, viewModel: BikeViewModel) {
         }
     }
     LevelControl(state, viewModel)
+    MusicCard(state, viewModel)
     if (state.demo) {
         CardBlock {
             Text("Demonstração ligada. Os números são simulados.", color = BikeColors.amber)
@@ -252,6 +253,62 @@ private fun RideControls(state: DashState, viewModel: BikeViewModel) {
                     viewModel.toggleDemoPedaling()
                 }
                 TonalButton("Desligar demo") { viewModel.toggleDemo() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicCard(state: DashState, viewModel: BikeViewModel) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        viewModel.addTracks(uris)
+    }
+    val current = state.tracks.getOrNull(state.musicIndex)
+    CardBlock {
+        Text("MÚSICAS", color = BikeColors.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(
+            current?.title ?: "Nenhuma faixa carregada",
+            color = BikeColors.text,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            if (state.musicPlaying) "Tocando durante o treino" else "A lista toca quando o treino começa",
+            color = BikeColors.muted,
+            fontSize = 13.sp,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = viewModel::previousTrack, enabled = state.tracks.isNotEmpty()) {
+                Icon(Icons.Filled.SkipPrevious, contentDescription = "Faixa anterior", tint = BikeColors.text)
+            }
+            IconButton(onClick = viewModel::toggleMusic, enabled = state.tracks.isNotEmpty()) {
+                Icon(
+                    if (state.musicPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (state.musicPlaying) "Pausar música" else "Tocar música",
+                    tint = BikeColors.lime,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+            IconButton(onClick = viewModel::nextTrack, enabled = state.tracks.isNotEmpty()) {
+                Icon(Icons.Filled.SkipNext, contentDescription = "Próxima faixa", tint = BikeColors.text)
+            }
+            Box(Modifier.weight(1f))
+            TonalButton("Carregar") { picker.launch(arrayOf("audio/*")) }
+        }
+        state.tracks.forEach { track ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    track.title,
+                    color = if (track.uri == current?.uri && state.musicPlaying) BikeColors.lime else BikeColors.text,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = { viewModel.removeTrack(track.uri) }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Tirar ${track.title}", tint = BikeColors.muted)
+                }
             }
         }
     }

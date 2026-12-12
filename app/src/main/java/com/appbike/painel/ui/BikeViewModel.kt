@@ -2,12 +2,17 @@ package com.appbike.painel.ui
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.appbike.painel.audio.PlaylistPlayer
+import com.appbike.painel.audio.RideTrack
 import com.appbike.painel.ble.BikeListener
 import com.appbike.painel.ble.DiscoveredBike
 import com.appbike.painel.ble.FtmsClient
@@ -47,6 +52,8 @@ data class ActiveWorkout(
     val nextName: String?,
     val nextLevel: Int?,
     val remainingInStepMs: Long,
+    val elapsedInStepMs: Long,
+    val stepDurationMs: Long,
     val elapsedMs: Long,
     val totalMs: Long,
     val finished: Boolean,
@@ -84,11 +91,15 @@ data class DashState(
     val showDetails: Boolean = false,
     val autoReconnect: Boolean = true,
     val lastName: String? = null,
+    val tracks: List<RideTrack> = emptyList(),
+    val musicIndex: Int = 0,
+    val musicPlaying: Boolean = false,
 )
 
 class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     private val store = AppStore(app)
     private val client = FtmsClient(app, this)
+    private val savedTracks = store.loadTracks()
     private val _state = MutableStateFlow(
         DashState(
             workouts = store.loadWorkouts(),
@@ -96,8 +107,12 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
             formatOverride = store.formatOverride,
             autoReconnect = store.autoReconnect,
             lastName = store.lastName,
+            tracks = savedTracks,
         ),
     )
+    private val player = PlaylistPlayer(app) { index, playing ->
+        _state.update { it.copy(musicIndex = index, musicPlaying = playing) }
+    }
     val state = _state.asStateFlow()
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
@@ -117,6 +132,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     private var simDistance = 0.0
 
     init {
+        player.updateTracks(savedTracks)
         client.setFormatOverride(store.formatOverride)
         viewModelScope.launch {
             var last = SystemClock.elapsedRealtime()
@@ -278,13 +294,20 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         nudgedStep = -1
         sessionRunning = false
         publishActive(sendLevel = true)
+        if (_state.value.tracks.isNotEmpty()) player.play()
         _state.update { it.copy(screen = AppScreen.PAINEL, status = if (it.link == LinkState.READY || it.demo) it.status else "Treino armado. Conecte a bike para aplicar o peso.") }
     }
 
     fun pauseOrResume() {
         val active = engine ?: return
         if (active.finished) return
-        if (active.running) active.pause() else active.resume()
+        if (active.running) {
+            active.pause()
+            player.pause()
+        } else {
+            active.resume()
+            if (_state.value.tracks.isNotEmpty()) player.play()
+        }
         publishActive(sendLevel = false)
     }
 
@@ -292,8 +315,44 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         engine = null
         appliedStep = -1
         nudgedStep = -1
+        player.pause()
         _state.update { it.copy(active = null) }
     }
+
+    fun addTracks(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val resolver = getApplication<Application>().contentResolver
+        val added = uris.map { uri ->
+            try {
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+            }
+            RideTrack(uri.toString(), displayName(uri))
+        }
+        val merged = (_state.value.tracks + added).distinctBy { it.uri }
+        store.saveTracks(merged)
+        player.updateTracks(merged)
+        _state.update { it.copy(tracks = merged) }
+    }
+
+    fun removeTrack(uri: String) {
+        val merged = _state.value.tracks.filterNot { it.uri == uri }
+        store.saveTracks(merged)
+        player.updateTracks(merged)
+        _state.update { it.copy(tracks = merged, musicIndex = it.musicIndex.coerceAtMost(merged.lastIndex.coerceAtLeast(0))) }
+    }
+
+    fun toggleMusic() {
+        if (_state.value.tracks.isEmpty()) {
+            show("Carregue músicas para tocar no treino.")
+            return
+        }
+        if (_state.value.musicPlaying) player.pause() else player.play()
+    }
+
+    fun nextTrack() = player.next()
+
+    fun previousTrack() = player.previous()
 
     fun resetRide() {
         stopWorkout()
@@ -433,6 +492,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         val wasReady = _state.value.link == LinkState.READY
         if (state == LinkState.DISCONNECTED && wasReady && engine?.running == true) {
             engine?.pause()
+            player.pause()
         }
         _state.update {
             val keepMetrics = state == LinkState.READY || it.demo
@@ -509,6 +569,7 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     }
 
     override fun onCleared() {
+        player.release()
         client.close()
         super.onCleared()
     }
@@ -518,7 +579,9 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
         if (current.demo) simulate(deltaMs, current)
         val active = engine
         if (active != null) {
+            val wasFinished = active.finished
             if (active.running) active.tick(deltaMs)
+            if (!wasFinished && active.finished) player.pause()
             publishActive(sendLevel = active.stepIndex != appliedStep && !active.finished)
             return
         }
@@ -576,6 +639,8 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
             nextName = next?.name,
             nextLevel = next?.level,
             remainingInStepMs = active.remainingInStepMs(),
+            elapsedInStepMs = active.elapsedInStepMs,
+            stepDurationMs = (step?.durationSec ?: 0) * 1000L,
             elapsedMs = active.elapsedTotalMs(),
             totalMs = active.workout.totalSec * 1000L,
             finished = active.finished,
@@ -593,6 +658,17 @@ class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
     }
 
     private fun blankStep(): WorkoutStep = WorkoutStep(newId(), "Bloco", 60, 8)
+
+    private fun displayName(uri: Uri): String {
+        val resolver = getApplication<Application>().contentResolver
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (column >= 0) return cursor.getString(column) ?: "Faixa"
+            }
+        }
+        return uri.lastPathSegment ?: "Faixa"
+    }
 
     private fun smooth(previous: Double?, sample: Double): Double {
         if (previous == null) return sample

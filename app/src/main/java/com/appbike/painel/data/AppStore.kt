@@ -1,6 +1,7 @@
 package com.appbike.painel.data
 
 import android.content.Context
+import com.appbike.painel.audio.RideTrack
 import com.appbike.painel.ftms.ResistanceCommandFormat
 import com.appbike.painel.ftms.Workout
 import com.appbike.painel.ftms.WorkoutStep
@@ -49,6 +50,30 @@ class AppStore(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO, value).apply()
         }
 
+    fun loadTracks(): List<RideTrack> {
+        val raw = prefs.getString(KEY_TRACKS, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.getJSONObject(i)
+                    val uri = item.getString("uri")
+                    if (uri.isNotBlank()) add(RideTrack(uri, item.optString("title", "Faixa")))
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveTracks(tracks: List<RideTrack>) {
+        val array = JSONArray()
+        tracks.forEach { track ->
+            array.put(JSONObject().put("uri", track.uri).put("title", track.title))
+        }
+        prefs.edit().putString(KEY_TRACKS, array.toString()).apply()
+    }
+
     var formatOverride: ResistanceCommandFormat?
         get() = prefs.getString(KEY_FORMAT, null)?.let { name ->
             ResistanceCommandFormat.entries.firstOrNull { it.name == name }
@@ -64,6 +89,7 @@ class AppStore(context: Context) {
         private const val KEY_NAME = "name"
         private const val KEY_AUTO = "auto"
         private const val KEY_FORMAT = "format"
+        private const val KEY_TRACKS = "tracks"
     }
 }
 
