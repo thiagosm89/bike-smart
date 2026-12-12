@@ -1,0 +1,602 @@
+package com.appbike.painel.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.appbike.painel.ble.BikeListener
+import com.appbike.painel.ble.DiscoveredBike
+import com.appbike.painel.ble.FtmsClient
+import com.appbike.painel.ble.LinkState
+import com.appbike.painel.data.AppStore
+import com.appbike.painel.ftms.IndoorBikeSample
+import com.appbike.painel.ftms.ResistanceCommandFormat
+import com.appbike.painel.ftms.ResistanceRange
+import com.appbike.painel.ftms.Workout
+import com.appbike.painel.ftms.WorkoutEngine
+import com.appbike.painel.ftms.WorkoutStep
+import com.appbike.painel.ftms.defaultWorkouts
+import com.appbike.painel.ftms.newId
+import com.appbike.painel.ftms.resistanceToLevel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+enum class AppScreen { PAINEL, TREINOS, EDITOR, CONEXAO }
+
+enum class UiEvent { RequestPermissions, RequestEnableBluetooth }
+
+data class ActiveWorkout(
+    val workoutId: String,
+    val name: String,
+    val stepIndex: Int,
+    val stepCount: Int,
+    val stepName: String,
+    val stepLevel: Int,
+    val nextName: String?,
+    val nextLevel: Int?,
+    val remainingInStepMs: Long,
+    val elapsedMs: Long,
+    val totalMs: Long,
+    val finished: Boolean,
+    val paused: Boolean,
+)
+
+data class DashState(
+    val screen: AppScreen = AppScreen.PAINEL,
+    val link: LinkState = LinkState.DISCONNECTED,
+    val status: String = "Desconectada",
+    val deviceName: String? = null,
+    val devices: List<DiscoveredBike> = emptyList(),
+    val speedKmh: Double? = null,
+    val cadenceRpm: Double? = null,
+    val powerW: Int? = null,
+    val heartRate: Int? = null,
+    val reportedLevel: Int? = null,
+    val targetLevel: Int? = null,
+    val minLevel: Int = 1,
+    val maxLevel: Int = 32,
+    val distanceKm: Double = 0.0,
+    val elapsedMs: Long = 0,
+    val workouts: List<Workout> = emptyList(),
+    val selectedWorkoutId: String? = null,
+    val active: ActiveWorkout? = null,
+    val draft: Workout? = null,
+    val demo: Boolean = false,
+    val demoPedaling: Boolean = true,
+    val controlReady: Boolean = false,
+    val controlDetail: String = "",
+    val packetHex: String = "",
+    val rangeLabel: String = "1 a 32, até a bike informar a faixa",
+    val formatOverride: ResistanceCommandFormat? = null,
+    val formatInUse: ResistanceCommandFormat? = null,
+    val showDetails: Boolean = false,
+    val autoReconnect: Boolean = true,
+    val lastName: String? = null,
+)
+
+class BikeViewModel(app: Application) : AndroidViewModel(app), BikeListener {
+    private val store = AppStore(app)
+    private val client = FtmsClient(app, this)
+    private val _state = MutableStateFlow(
+        DashState(
+            workouts = store.loadWorkouts(),
+            selectedWorkoutId = store.selectedWorkoutId ?: store.loadWorkouts().firstOrNull()?.id,
+            formatOverride = store.formatOverride,
+            autoReconnect = store.autoReconnect,
+            lastName = store.lastName,
+        ),
+    )
+    val state = _state.asStateFlow()
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 4)
+    val events = _events.asSharedFlow()
+
+    private var engine: WorkoutEngine? = null
+    private var appliedStep = -1
+    private var nudgedStep = -1
+    private var range: ResistanceRange? = null
+    private var distanceBaseline: Int? = null
+    private var integratedMeters = 0.0
+    private var lastSampleAt = 0L
+    private var rawSpeed = 0.0
+    private var sessionMs = 0L
+    private var sessionRunning = false
+    private var simCadence = 0.0
+    private var simSpeed = 0.0
+    private var simDistance = 0.0
+
+    init {
+        client.setFormatOverride(store.formatOverride)
+        viewModelScope.launch {
+            var last = SystemClock.elapsedRealtime()
+            while (isActive) {
+                delay(250)
+                val now = SystemClock.elapsedRealtime()
+                val delta = now - last
+                last = now
+                tick(delta)
+            }
+        }
+        val address = store.lastAddress
+        if (store.autoReconnect && address != null && hasPermissions() && client.isBluetoothOn) {
+            viewModelScope.launch {
+                delay(700)
+                if (!_state.value.demo && _state.value.link == LinkState.DISCONNECTED) {
+                    client.connect(address)
+                }
+            }
+        }
+    }
+
+    fun permissions(): Array<String> = if (Build.VERSION.SDK_INT >= 31) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+    fun hasPermissions(): Boolean = permissions().all { permission ->
+        ContextCompat.checkSelfPermission(getApplication<Application>(), permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun onPermissionsResult(granted: Boolean) {
+        if (granted) startScan() else show("Permita dispositivos por perto para achar a bike.")
+    }
+
+    fun onBluetoothEnableResult() {
+        if (client.isBluetoothOn) startScan() else show("O Bluetooth continua desligado.")
+    }
+
+    fun openConnection() {
+        _state.update { it.copy(screen = AppScreen.CONEXAO) }
+        startScan()
+    }
+
+    fun startScan() {
+        if (!client.hasAdapter) {
+            show("Este tablet não tem Bluetooth.")
+            return
+        }
+        if (!hasPermissions()) {
+            _events.tryEmit(UiEvent.RequestPermissions)
+            return
+        }
+        if (!client.isBluetoothOn) {
+            _events.tryEmit(UiEvent.RequestEnableBluetooth)
+            _state.update { it.copy(screen = AppScreen.CONEXAO, status = "Ligue o Bluetooth do tablet.") }
+            return
+        }
+        _state.update { it.copy(screen = AppScreen.CONEXAO, demo = false) }
+        client.disconnect()
+        client.startScan()
+    }
+
+    fun connect(address: String) {
+        _state.update { it.copy(demo = false, screen = AppScreen.CONEXAO) }
+        client.connect(address)
+    }
+
+    fun reconnectLast() {
+        val address = store.lastAddress
+        if (address == null) {
+            openConnection()
+            return
+        }
+        if (!hasPermissions()) {
+            _events.tryEmit(UiEvent.RequestPermissions)
+            return
+        }
+        if (!client.isBluetoothOn) {
+            _events.tryEmit(UiEvent.RequestEnableBluetooth)
+            return
+        }
+        _state.update { it.copy(demo = false) }
+        client.connect(address)
+    }
+
+    fun disconnect() {
+        client.disconnect()
+    }
+
+    fun goPainel() {
+        client.stopScan()
+        _state.update { it.copy(screen = AppScreen.PAINEL) }
+    }
+
+    fun goBack() {
+        val screen = _state.value.screen
+        if (screen == AppScreen.EDITOR) {
+            _state.update { it.copy(screen = AppScreen.TREINOS, draft = null) }
+        } else if (screen != AppScreen.PAINEL) {
+            goPainel()
+        }
+    }
+
+    fun openWorkouts() {
+        _state.update { it.copy(screen = AppScreen.TREINOS) }
+    }
+
+    fun toggleDetails() {
+        _state.update { it.copy(showDetails = !it.showDetails) }
+    }
+
+    fun toggleAutoReconnect(enabled: Boolean) {
+        store.autoReconnect = enabled
+        _state.update { it.copy(autoReconnect = enabled) }
+    }
+
+    fun setFormat(format: ResistanceCommandFormat?) {
+        store.formatOverride = format
+        _state.update { it.copy(formatOverride = format) }
+        if (!_state.value.demo) client.setFormatOverride(format)
+    }
+
+    fun setLevel(level: Int, fromUser: Boolean = true) {
+        val current = _state.value
+        val target = level.coerceIn(current.minLevel, current.maxLevel)
+        if (fromUser) {
+            engine?.let { active ->
+                if (!active.finished) nudgedStep = active.stepIndex
+            }
+        }
+        _state.update { it.copy(targetLevel = target, reportedLevel = if (it.demo) target else it.reportedLevel) }
+        if (current.demo) return
+        client.requestLevel(target)
+    }
+
+    fun nudge(delta: Int) {
+        val current = _state.value
+        val base = current.targetLevel ?: current.reportedLevel ?: current.minLevel
+        setLevel(base + delta)
+    }
+
+    fun selectWorkout(id: String) {
+        store.selectedWorkoutId = id
+        _state.update { it.copy(selectedWorkoutId = id) }
+    }
+
+    fun startSelectedWorkout() {
+        val current = _state.value
+        val workout = current.workouts.firstOrNull { it.id == current.selectedWorkoutId }
+        if (workout == null || workout.steps.isEmpty()) {
+            show("Escolha um treino com pelo menos um bloco.")
+            _state.update { it.copy(screen = AppScreen.TREINOS) }
+            return
+        }
+        engine = WorkoutEngine(workout).also { it.start() }
+        appliedStep = -1
+        nudgedStep = -1
+        sessionRunning = false
+        publishActive(sendLevel = true)
+        _state.update { it.copy(screen = AppScreen.PAINEL, status = if (it.link == LinkState.READY || it.demo) it.status else "Treino armado. Conecte a bike para aplicar o peso.") }
+    }
+
+    fun pauseOrResume() {
+        val active = engine ?: return
+        if (active.finished) return
+        if (active.running) active.pause() else active.resume()
+        publishActive(sendLevel = false)
+    }
+
+    fun stopWorkout() {
+        engine = null
+        appliedStep = -1
+        nudgedStep = -1
+        _state.update { it.copy(active = null) }
+    }
+
+    fun resetRide() {
+        stopWorkout()
+        sessionMs = 0
+        sessionRunning = false
+        integratedMeters = 0.0
+        simDistance = 0.0
+        distanceBaseline = null
+        _state.update { it.copy(elapsedMs = 0, distanceKm = 0.0) }
+    }
+
+    fun toggleDemo() {
+        val enable = !_state.value.demo
+        if (enable) client.disconnect()
+        simCadence = 0.0
+        simSpeed = 0.0
+        _state.update {
+            it.copy(
+                demo = enable,
+                screen = AppScreen.PAINEL,
+                link = if (enable) LinkState.DISCONNECTED else it.link,
+                status = if (enable) "Demonstração, sem a bike" else "Desconectada",
+                deviceName = if (enable) "Simulador" else it.deviceName,
+                speedKmh = if (enable) 0.0 else null,
+                cadenceRpm = if (enable) 0.0 else null,
+                powerW = if (enable) 0 else null,
+                reportedLevel = if (enable) it.targetLevel ?: 8 else null,
+                targetLevel = it.targetLevel ?: if (enable) 8 else null,
+            )
+        }
+    }
+
+    fun toggleDemoPedaling() {
+        _state.update { it.copy(demoPedaling = !it.demoPedaling) }
+    }
+
+    fun newWorkout() {
+        val draft = Workout(id = newId(), name = "Novo treino", steps = listOf(blankStep()))
+        _state.update { it.copy(screen = AppScreen.EDITOR, draft = draft) }
+    }
+
+    fun editWorkout(id: String) {
+        val workout = _state.value.workouts.firstOrNull { it.id == id } ?: return
+        _state.update { it.copy(screen = AppScreen.EDITOR, draft = workout) }
+    }
+
+    fun duplicateWorkout(id: String) {
+        val workout = _state.value.workouts.firstOrNull { it.id == id } ?: return
+        val copy = workout.copy(
+            id = newId(),
+            name = "${workout.name} cópia",
+            steps = workout.steps.map { it.copy(id = newId()) },
+        )
+        saveList(_state.value.workouts + copy)
+        selectWorkout(copy.id)
+    }
+
+    fun deleteWorkout(id: String) {
+        val remaining = _state.value.workouts.filterNot { it.id == id }
+        saveList(remaining)
+        if (_state.value.selectedWorkoutId == id) {
+            selectWorkout(remaining.firstOrNull()?.id ?: "")
+        }
+        if (engine?.workout?.id == id) stopWorkout()
+    }
+
+    fun restorePresets() {
+        val current = _state.value.workouts
+        val missing = defaultWorkouts().filter { preset -> current.none { it.id == preset.id } }
+        saveList(current + missing)
+    }
+
+    fun updateDraftName(name: String) {
+        _state.update { it.copy(draft = it.draft?.copy(name = name)) }
+    }
+
+    fun addDraftStep() {
+        _state.update { state ->
+            val draft = state.draft ?: return@update state
+            state.copy(draft = draft.copy(steps = draft.steps + blankStep()))
+        }
+    }
+
+    fun updateDraftStep(step: WorkoutStep) {
+        _state.update { state ->
+            val draft = state.draft ?: return@update state
+            state.copy(draft = draft.copy(steps = draft.steps.map { if (it.id == step.id) step else it }))
+        }
+    }
+
+    fun deleteDraftStep(id: String) {
+        _state.update { state ->
+            val draft = state.draft ?: return@update state
+            state.copy(draft = draft.copy(steps = draft.steps.filterNot { it.id == id }))
+        }
+    }
+
+    fun moveDraftStep(id: String, up: Boolean) {
+        _state.update { state ->
+            val draft = state.draft ?: return@update state
+            val index = draft.steps.indexOfFirst { it.id == id }
+            if (index < 0) return@update state
+            val target = if (up) index - 1 else index + 1
+            if (target !in draft.steps.indices) return@update state
+            val steps = draft.steps.toMutableList()
+            val item = steps.removeAt(index)
+            steps.add(target, item)
+            state.copy(draft = draft.copy(steps = steps))
+        }
+    }
+
+    fun saveDraft() {
+        val draft = _state.value.draft ?: return
+        val clean = draft.copy(
+            name = draft.name.trim().ifBlank { "Treino" },
+            steps = draft.steps.filter { it.durationSec > 0 },
+        )
+        if (clean.steps.isEmpty()) {
+            show("Inclua pelo menos um bloco com duração.")
+            return
+        }
+        val others = _state.value.workouts.filterNot { it.id == clean.id }
+        saveList(others + clean)
+        selectWorkout(clean.id)
+        _state.update { it.copy(screen = AppScreen.TREINOS, draft = null) }
+    }
+
+    override fun onScan(devices: List<DiscoveredBike>) {
+        _state.update { it.copy(devices = devices) }
+    }
+
+    override fun onLink(state: LinkState, name: String?, address: String?, detail: String) {
+        if (state == LinkState.READY && address != null) {
+            store.lastAddress = address
+            store.lastName = name
+        }
+        val wasReady = _state.value.link == LinkState.READY
+        if (state == LinkState.DISCONNECTED && wasReady && engine?.running == true) {
+            engine?.pause()
+        }
+        _state.update {
+            val keepMetrics = state == LinkState.READY || it.demo
+            it.copy(
+                link = if (it.demo) it.link else state,
+                status = if (it.demo) it.status else detail,
+                deviceName = name ?: it.deviceName,
+                lastName = name ?: it.lastName,
+                speedKmh = if (keepMetrics) it.speedKmh else null,
+                cadenceRpm = if (keepMetrics) it.cadenceRpm else null,
+                powerW = if (keepMetrics) it.powerW else null,
+                heartRate = if (keepMetrics) it.heartRate else null,
+                reportedLevel = if (keepMetrics) it.reportedLevel else null,
+                controlReady = if (state == LinkState.READY) it.controlReady else false,
+                active = engine?.let { active -> projection(active) },
+            )
+        }
+    }
+
+    override fun onSample(sample: IndoorBikeSample) {
+        if (_state.value.demo) return
+        val now = SystemClock.elapsedRealtime()
+        val deltaSec = if (lastSampleAt == 0L) 0.0 else ((now - lastSampleAt) / 1000.0).coerceIn(0.0, 3.0)
+        lastSampleAt = now
+        val speed = sample.speedKmh
+        if (speed != null) rawSpeed = speed
+        val level = sample.resistanceRaw?.let { resistanceToLevel(it, range) }
+        var distanceKm = _state.value.distanceKm
+        if (sample.distanceMeters != null) {
+            if (distanceBaseline == null) distanceBaseline = sample.distanceMeters
+            distanceKm = (sample.distanceMeters - (distanceBaseline ?: sample.distanceMeters)).coerceAtLeast(0) / 1000.0
+        } else if (deltaSec > 0) {
+            integratedMeters += rawSpeed / 3.6 * deltaSec
+            distanceKm = integratedMeters / 1000.0
+        }
+        val moving = (sample.cadenceRpm ?: 0.0) > 5.0 || (sample.speedKmh ?: 0.0) > 1.0
+        if (moving && engine == null && !sessionRunning && sessionMs == 0L) sessionRunning = true
+        _state.update { current ->
+            current.copy(
+                speedKmh = speed?.let { smooth(current.speedKmh, it) } ?: current.speedKmh,
+                cadenceRpm = sample.cadenceRpm?.let { smooth(current.cadenceRpm, it) } ?: current.cadenceRpm,
+                powerW = sample.powerWatts ?: current.powerW,
+                heartRate = sample.heartRate ?: current.heartRate,
+                reportedLevel = level ?: current.reportedLevel,
+                distanceKm = distanceKm,
+            )
+        }
+    }
+
+    override fun onRange(range: ResistanceRange) {
+        this.range = range
+        _state.update {
+            it.copy(
+                minLevel = range.minLevel.coerceAtLeast(1),
+                maxLevel = range.maxLevel.coerceAtLeast(range.minLevel),
+                rangeLabel = "${range.minLevel} a ${range.maxLevel}" + if (range.usesTenths) " · comando em décimos" else " · comando em nível",
+            )
+        }
+    }
+
+    override fun onControl(ready: Boolean, detail: String, format: ResistanceCommandFormat?) {
+        _state.update {
+            it.copy(
+                controlReady = ready,
+                controlDetail = detail,
+                status = if (it.link == LinkState.READY || ready) detail else it.status,
+                formatInUse = format ?: it.formatInUse,
+            )
+        }
+    }
+
+    override fun onPacket(hex: String) {
+        _state.update { it.copy(packetHex = hex) }
+    }
+
+    override fun onCleared() {
+        client.close()
+        super.onCleared()
+    }
+
+    private fun tick(deltaMs: Long) {
+        val current = _state.value
+        if (current.demo) simulate(deltaMs, current)
+        val active = engine
+        if (active != null) {
+            if (active.running) active.tick(deltaMs)
+            publishActive(sendLevel = active.stepIndex != appliedStep && !active.finished)
+            return
+        }
+        if (sessionRunning) {
+            sessionMs += deltaMs
+            _state.update { it.copy(elapsedMs = sessionMs) }
+        }
+    }
+
+    private fun simulate(deltaMs: Long, current: DashState) {
+        val level = current.targetLevel ?: current.reportedLevel ?: 8
+        val seconds = deltaMs / 1000.0
+        val targetCadence = if (current.demoPedaling) (78 + (16 - level) * 0.8) else 0.0
+        simCadence += (targetCadence - simCadence) * 0.12
+        val wobble = sin(SystemClock.elapsedRealtime() / 900.0) * 1.3
+        simSpeed = (simCadence * 0.31 * (1.08 - level / 110.0) + wobble).coerceAtLeast(0.0)
+        if (!current.demoPedaling) simSpeed *= 0.4
+        simDistance += simSpeed / 3.6 * seconds
+        val power = (simCadence * level * 0.38).roundToInt()
+        if ((simCadence > 5 || simSpeed > 1) && engine == null && !sessionRunning && sessionMs == 0L) {
+            sessionRunning = true
+        }
+        _state.update {
+            it.copy(
+                speedKmh = simSpeed,
+                cadenceRpm = simCadence,
+                powerW = power,
+                reportedLevel = level,
+                targetLevel = level,
+                distanceKm = simDistance / 1000.0,
+            )
+        }
+    }
+
+    private fun publishActive(sendLevel: Boolean) {
+        val active = engine ?: return
+        val step = active.currentStep
+        if (sendLevel && step != null && !active.finished && nudgedStep != active.stepIndex) {
+            setLevel(step.level.coerceIn(_state.value.minLevel, _state.value.maxLevel), fromUser = false)
+        }
+        appliedStep = active.stepIndex
+        _state.update { it.copy(active = projection(active), elapsedMs = active.elapsedTotalMs()) }
+    }
+
+    private fun projection(active: WorkoutEngine): ActiveWorkout {
+        val step = active.currentStep
+        val next = active.workout.steps.getOrNull(active.stepIndex + 1)
+        return ActiveWorkout(
+            workoutId = active.workout.id,
+            name = active.workout.name,
+            stepIndex = active.stepIndex,
+            stepCount = active.workout.steps.size,
+            stepName = step?.name ?: "Concluído",
+            stepLevel = step?.level ?: _state.value.targetLevel ?: 0,
+            nextName = next?.name,
+            nextLevel = next?.level,
+            remainingInStepMs = active.remainingInStepMs(),
+            elapsedMs = active.elapsedTotalMs(),
+            totalMs = active.workout.totalSec * 1000L,
+            finished = active.finished,
+            paused = !active.running && !active.finished,
+        )
+    }
+
+    private fun saveList(workouts: List<Workout>) {
+        store.saveWorkouts(workouts)
+        _state.update { it.copy(workouts = workouts) }
+    }
+
+    private fun show(message: String) {
+        _state.update { it.copy(status = message) }
+    }
+
+    private fun blankStep(): WorkoutStep = WorkoutStep(newId(), "Bloco", 60, 8)
+
+    private fun smooth(previous: Double?, sample: Double): Double {
+        if (previous == null) return sample
+        return previous * 0.6 + sample * 0.4
+    }
+
+}
